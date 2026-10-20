@@ -1,0 +1,8 @@
+# Top-level Python dependencies. Regenerate requirements.txt after editing:
+#   pip-compile --generate-hashes --allow-unsafe -o requirements.txt requirements.in
+pydantic==2.14.1
+typer==0.27.3
+pandas==3.0.6
+matplotlib==3.11.2
+jinja2==3.1.6
+PyYAML==6.0.3

@@ -1,0 +1,25 @@
+# Python virtual environment (recreated by setup/install.sh)
+.venv/
+__pycache__/
+*.py[cod]
+
+# Containerlab runtime artefacts: lab directories and topology backups
+clab-*/
+.*.clab.yml.bak
+*.clab.yml.bak
+
+# verify.sh scratch output
+setup/smoke-lab/.deploy.log
+
+# Machine fingerprints from `verify.sh --fingerprint-only` (compare, don't commit)
+fp-*.txt
+
+# Per-run results written by the orchestration (labctl run)
+runs/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

@@ -1,0 +1,38 @@
+# Minimal lab used only by setup/verify.sh to prove the environment works:
+#
+#   h1 --eth1-- r1 --eth1/eth1-- r2 --eth1-- h2
+#   192.168.1.10   10.0.12.0/24      192.168.2.10
+#
+# Images come from setup/versions.env (verify.sh exports them).
+name: smoke
+
+topology:
+  defaults:
+    kind: linux
+  nodes:
+    r1:
+      image: ${FRR_IMAGE}
+      binds:
+        - daemons:/etc/frr/daemons
+        - vtysh.conf:/etc/frr/vtysh.conf
+        - r1/frr.conf:/etc/frr/frr.conf
+    r2:
+      image: ${FRR_IMAGE}
+      binds:
+        - daemons:/etc/frr/daemons
+        - vtysh.conf:/etc/frr/vtysh.conf
+        - r2/frr.conf:/etc/frr/frr.conf
+    h1:
+      image: ${HOST_IMAGE}
+      exec:
+        - ip addr add 192.168.1.10/24 dev eth1
+        - ip route add 192.168.2.0/24 via 192.168.1.1
+    h2:
+      image: ${HOST_IMAGE}
+      exec:
+        - ip addr add 192.168.2.10/24 dev eth1
+        - ip route add 192.168.1.0/24 via 192.168.2.1
+  links:
+    - endpoints: ["r1:eth1", "r2:eth1"]
+    - endpoints: ["r1:eth2", "h1:eth1"]
+    - endpoints: ["r2:eth2", "h2:eth1"]
