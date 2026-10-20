@@ -64,7 +64,9 @@ case "$ARCH" in
     *) die "unsupported architecture: $ARCH" ;;
 esac
 ok "architecture $ARCH"
-sudo -v || die "sudo access is required"
+# "sudo true", not "sudo -v": -v demands a password whenever any matching
+# sudoers rule lacks NOPASSWD, even if another rule grants it (e.g. in the VM).
+sudo true || die "sudo access is required"
 ok "sudo available for user $TARGET_USER"
 
 # --- 2. base host packages -----------------------------------------------------
@@ -115,7 +117,11 @@ install_pinned docker-ce      "$DOCKER_CE_VERSION"
 install_pinned docker-ce-cli  "$DOCKER_CLI_VERSION"
 install_pinned containerd.io  "$CONTAINERD_VERSION"
 if ((${#PKGS_TO_INSTALL[@]})); then
-    sudo apt-get install -y -q "${PKGS_TO_INSTALL[@]}"
+    # --no-install-recommends: docker-ce-cli recommends the buildx/compose plugins,
+    # which the lab doesn't use and which would come in unpinned. The useful
+    # recommends of docker-ce are listed explicitly instead.
+    sudo apt-get install -y -q --no-install-recommends \
+        "${PKGS_TO_INSTALL[@]}" apparmor ca-certificates pigz procps xz-utils
     ok "installed: ${PKGS_TO_INSTALL[*]}"
 fi
 sudo apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null

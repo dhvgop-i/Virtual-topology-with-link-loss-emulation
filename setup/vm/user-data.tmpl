@@ -1,0 +1,17 @@
+#cloud-config
+# Rendered by vm.sh (@SSH_PUBKEY@ is replaced with the VM's dedicated key).
+# Disposable lab VM: one user "lab", key-only SSH, passwordless sudo so
+# install.sh can run non-interactively.
+hostname: netlab
+users:
+  - name: lab
+    shell: /bin/bash
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - @SSH_PUBKEY@
+ssh_pwauth: false
+disable_root: true
+package_update: false
+package_upgrade: false

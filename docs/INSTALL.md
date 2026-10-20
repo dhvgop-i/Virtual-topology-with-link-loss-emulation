@@ -34,7 +34,7 @@ The [manual path](#manual-path) below lists the same steps as commands to copy a
 
 Host tools (`iproute2`, `tcpdump`, `jq`, `make`, `git`, …) come from Debian at whatever version trixie ships, and are not pinned.
 
-The Docker buildx and compose plugins are deliberately not installed or pinned; the lab doesn't use them.
+The Docker buildx and compose plugins are deliberately not installed or pinned; the lab doesn't use them. `install.sh` installs Docker with `--no-install-recommends` so they aren't pulled in. If you already had them, they're left alone.
 
 ---
 
@@ -138,12 +138,14 @@ Signed-By: /etc/apt/keyrings/docker.asc
 EOF
 sudo apt-get update
 
-sudo apt-get install -y docker-ce="$DOCKER_CE_VERSION" docker-ce-cli="$DOCKER_CLI_VERSION" containerd.io="$CONTAINERD_VERSION"
+sudo apt-get install -y --no-install-recommends \
+    docker-ce="$DOCKER_CE_VERSION" docker-ce-cli="$DOCKER_CLI_VERSION" containerd.io="$CONTAINERD_VERSION" \
+    apparmor ca-certificates pigz procps xz-utils
 sudo apt-mark hold docker-ce docker-ce-cli containerd.io
 sudo systemctl enable --now docker
 ```
 
-*Why:* Docker's own repo provides the exact pinned version, which Debian's `docker.io` package doesn't. `apt-mark hold` stops `apt upgrade` from moving it.
+*Why:* `--no-install-recommends` keeps out the buildx/compose plugins (recommended by `docker-ce-cli`); the useful recommends of `docker-ce` are listed explicitly. Docker's own repo provides the exact pinned version, which Debian's `docker.io` package doesn't. `apt-mark hold` stops `apt upgrade` from moving it.
 
 ### 3. Containerlab
 
@@ -202,14 +204,56 @@ python3 -m venv .venv
 
 ## VM path
 
-*Not written yet (setup step 7).* The plan is an optional Debian 13 libvirt VM, provisioned with cloud-init, inside which the same `install.sh` and `verify.sh` are run. It's for isolation and a clean demo machine. The host path above is the default.
+Optional. The lab runs in a disposable Debian 13 VM under libvirt/KVM, for isolation or as a clean demo machine. The host path above stays the default. Everything is driven by [`setup/vm/vm.sh`](../setup/vm/vm.sh), which needs no sudo.
+
+### Extra prerequisites (on the host)
+
+- `libvirt-daemon-system`, `qemu-system-x86`, `virtinst` and `xorriso` installed.
+- Your user in the `libvirt` group (re-login after adding it).
+- Hardware virtualization enabled (`/dev/kvm` exists).
+- Free resources for the VM: by default 4 vCPU, 6 GiB RAM, and up to 30 GB disk (copy-on-write, so it starts at about 1–2 GB).
+
+### Usage
+
+```bash
+./setup/vm/vm.sh create                # download + verify the image, create and boot the VM (~1 min)
+./setup/vm/vm.sh provision             # copy the committed repo in, run install.sh + verify.sh (~4 min)
+./setup/vm/vm.sh ssh                   # shell in the VM (user "lab"); the repo is in ~/lab
+./setup/vm/vm.sh status                # state and IP address
+./setup/vm/vm.sh destroy               # delete the VM and its disk
+./setup/vm/vm.sh purge                 # also remove the libvirt pool, base image and cache
+```
+
+To change the sizing, set it in the environment: `VM_VCPUS=8 VM_RAM_MB=8192 VM_DISK_GB=40 ./setup/vm/vm.sh create`.
+
+`push` and `provision` copy **the committed state** (`git archive HEAD`) into `~/lab`, replacing what was there (but keeping `.venv`). Add `--worktree` to include uncommitted changes too: `./setup/vm/vm.sh provision --worktree`. The repo is private, so the VM never clones it from GitHub.
+
+### What `create` sets up
+
+| Item | Where | Notes |
+|---|---|---|
+| Debian 13 cloud image | `~/.cache/netlab-vm/` | Dated image pinned in `versions.env` (`VM_IMAGE_URL`), SHA512-checked. The "generic" flavour has the same full kernel as a normal install. |
+| libvirt storage pool `netlab` | `/var/lib/libvirt/images/netlab/` | Created through libvirt, so no sudo is needed. Holds the base image, the VM disk (a qcow2 overlay on the base) and the cloud-init seed ISO. |
+| SSH key | `~/.cache/netlab-vm/id_ed25519` | Generated for this VM only; your own keys are never used. |
+| VM `netlab` | libvirt `default` NAT network | User `lab`, key-only SSH, passwordless sudo (disposable VM). |
+
+### Reference result (2026-10-20)
+
+On a fresh VM, `provision` passed every check. The fingerprint matched the host on every `MATCH` line; only the kernel differed (VM 6.12 from trixie, host 6.16 from backports). The smoke test numbers were the same as on the host: netem +100.2 ms, link-up recovery 16.2 s.
+
+### VM troubleshooting
+
+- **VM gets no IP / boot loop at "Booting `Debian GNU/Linux'":** the Debian cloud image's GRUB reset-loops when the VM has no video device. `vm.sh` adds a VGA device for this reason; keep it if you edit the `virt-install` line. Watch the boot with `virsh -c qemu:///system console netlab` (exit with `Ctrl+]`).
+- **"cannot reach libvirt":** check `id -Gn` for `libvirt`, and that `systemctl status libvirtd` is running.
+- **SSH host key warnings:** `vm.sh` keeps its own `known_hosts` in `~/.cache/netlab-vm/` and clears it on `create`/`destroy`, so a new VM on an old IP doesn't trigger warnings.
+- **No Internet inside the VM:** the VM needs libvirt's NAT through the host. Docker's iptables rules can block forwarding for `virbr0` on some setups. Check with `./setup/vm/vm.sh ssh ping -c1 deb.debian.org`. (This did not happen on the reference machine.)
 
 ---
 
 ## Troubleshooting
 
 ### "sudo: a password is required" / script stops at step 1
-`install.sh` asks for your sudo password at the start (`sudo -v`). If you don't enter it in time, or press Enter on an empty prompt, it stops with `sudo access is required`. Just run it again. The prompt appears on every run; this is normal and has nothing to do with the `clab_admins` group.
+`install.sh` asks for your sudo password at the start (the first `sudo` call). If you don't enter it in time, or press Enter on an empty prompt, it stops with `sudo access is required`. Just run it again. The prompt appears on every run; this is normal and has nothing to do with the `clab_admins` group.
 
 ### Group membership not active
 Symptom: `permission denied` on `/var/run/docker.sock`, or `containerlab` complaining about permissions, even though `getent group clab_admins` lists you.
@@ -260,7 +304,7 @@ containerlab destroy -t setup/smoke-lab/smoke.clab.yml --cleanup
 2. Edit `setup/versions.env`:
    - **Docker / containerd:** the exact apt version string. List them with `apt-cache madison docker-ce`.
    - **Containerlab:** the version, **plus** both `CONTAINERLAB_DEB_SHA256_*` values from the release's `checksums.txt`.
-   - **Images:** the tag and the digest. Get the digest with `docker buildx imagetools inspect <image>:<tag>` (the top-level `Digest:` line).
+   - **Images:** the tag and the digest. Get the digest with `docker pull <image>:<tag>` followed by `docker image inspect --format '{{index .RepoDigests 0}}' <image>:<tag>`. This gives the multi-arch index digest, which is what `versions.env` pins.
    - **Python packages:** edit `setup/requirements.in`, then regenerate the hashes:
 
      ```bash
