@@ -1,0 +1,44 @@
+# The emulated network: single source of truth for nodes, links, addressing,
+# OSPF costs and OSPF timer profiles. Rendered into Containerlab + FRR configs
+# by `python -m labctl.topology render` (see docs/CONTRACTS.md, sections 2-3).
+#
+#            cost 10          cost 10
+#      +------------- r2 -------------+
+#      |               | 15            |
+#  h1--r1 ----------- r3 ------------ r4--h2
+#      |    cost 20         cost 20    |
+#      +------------- r5 -------------+
+#            cost 50          cost 50
+#
+# Addressing rule: on a router link, router rX owns .X of the link subnet;
+# loopback (= OSPF router-id) is 10.255.0.X/32.
+name: netlab
+
+routers: [r1, r2, r3, r4, r5]
+
+links:
+  - {a: r1:eth1, b: r2:eth1, subnet: 10.0.12.0/24, cost: 10, role: primary}
+  - {a: r2:eth2, b: r4:eth1, subnet: 10.0.24.0/24, cost: 10, role: primary}
+  - {a: r1:eth2, b: r3:eth1, subnet: 10.0.13.0/24, cost: 20, role: backup}
+  - {a: r3:eth2, b: r4:eth2, subnet: 10.0.34.0/24, cost: 20, role: backup}
+  - {a: r2:eth3, b: r3:eth3, subnet: 10.0.23.0/24, cost: 15, role: cross}
+  - {a: r1:eth3, b: r5:eth1, subnet: 10.0.15.0/24, cost: 50, role: last-resort}
+  - {a: r5:eth2, b: r4:eth3, subnet: 10.0.45.0/24, cost: 50, role: last-resort}
+
+hosts:
+  # Each host sits on its own LAN behind one router; the router is .1, the host .10.
+  h1: {router: r1, router_iface: eth4, iface: eth1, subnet: 192.168.1.0/24}
+  h2: {router: r4, router_iface: eth4, iface: eth1, subnet: 192.168.2.0/24}
+
+# OSPF timer variants for the experiment matrix (failure type x detection method).
+ospf_profiles:
+  default:                       # FRR defaults
+    hello_s: 10
+    dead_s: 40
+  tuned:                         # fast hellos, still plain OSPF
+    hello_s: 1
+    dead_s: 3
+  bfd:                           # tuned OSPF + BFD for sub-second failure detection
+    hello_s: 1
+    dead_s: 3
+    bfd: {interval_ms: 100, multiplier: 3}
