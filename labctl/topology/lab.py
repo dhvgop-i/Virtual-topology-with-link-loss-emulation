@@ -15,7 +15,20 @@ from pathlib import Path
 import jinja2
 import yaml
 
-from .model import Endpoint, Host, Link, Topology
+from .model import Endpoint, Host, Link, Medium, Topology
+from .netem import is_shaped, netem_args
+
+
+# FRR debug categories enabled on every router: 'debug ospf event' logs each
+# SPF run (FRR 10 has no 'debug ospf spf'). Start: "SPF: Timer (SPF calculation expire)"
+# [P43T9-HM2M6], reason: "Reason(s) for SPF" [GWR1S-5R9KH], end: "SPF Processing Time"
+# [HRX11-4AW3M]. About 9 lines/s idle with the tuned timers, ~300 lines per SPF run.
+# Set at enable level: in FRR 10.7 the same line in frr.conf does not switch it on, and a
+# daemon restart (node_reboot) loses it.
+DEBUG_COMMANDS = ("debug ospf event",)
+# vtysh connects to every daemon, watchfrr included, and blocks while any of them is
+# frozen (daemon_freeze, node_reboot). `vtysh -d ospfd` talks to ospfd alone and fails
+# fast ("ospfd is not running", exit 1) when it is down.
 
 
 class LabError(RuntimeError):
@@ -72,14 +85,31 @@ class Lab:
         self.versions = versions
         self.ospf_profile: str | None = None
         self.build_dir: Path | None = None
+        self.medium_overrides: dict[str, str] = {}      # canonical link -> medium name
 
     # --- construction ----------------------------------------------------------
     @classmethod
     def load(cls, topology_file: str | Path = "lab/topology.yaml") -> Lab:
+        """Parse and validate the topology. If a lab is deployed (lab/build/deployed.json),
+        pick up its OSPF profile and medium overrides, so every tool sees the same baselines."""
         path = Path(topology_file).resolve()
         topo = Topology.model_validate(yaml.safe_load(path.read_text()))
         versions = read_versions(path.parent.parent / "setup" / "versions.env")
-        return cls(topo, path, versions)
+        lab = cls(topo, path, versions)
+        state = lab._state_file
+        if state.exists():
+            try:
+                data = json.loads(state.read_text())
+                lab.ospf_profile = data["ospf_profile"]
+                lab.build_dir = lab.lab_dir / "build" / lab.ospf_profile
+                lab.medium_overrides = lab._check_overrides(data.get("medium_overrides", {}))
+            except (KeyError, ValueError, LabError):
+                pass                      # stale or foreign state file: ignore it
+        return lab
+
+    @property
+    def _state_file(self) -> Path:
+        return self.lab_dir / "build" / "deployed.json"
 
     # --- names -----------------------------------------------------------------
     @property
@@ -122,6 +152,48 @@ class Lab:
         self.container(target)
         return target
 
+    def resolve_router(self, target: str) -> str:
+        if target not in self.topo.routers:
+            raise KeyError(f"no such router {target!r} (known: {', '.join(self.topo.routers)})")
+        return target
+
+    def data_ifaces(self, router: str) -> list[str]:
+        """A router's data interfaces: its links and host LANs (not lo, not eth0 = management)."""
+        ifaces = [link.endpoint_of(router).iface for link in self.topo.links_of(router)]
+        ifaces += [h.router_iface for h in self.topo.hosts.values() if h.router == router]
+        return sorted(ifaces, key=lambda i: (len(i), i))
+
+    # --- media -----------------------------------------------------------------
+    def _check_overrides(self, overrides: dict[str, str] | None) -> dict[str, str]:
+        out = {}
+        for target, medium in (overrides or {}).items():
+            try:
+                link = self.resolve_link(target)
+            except (KeyError, ValueError) as e:
+                raise LabError(f"medium override: {e}") from None
+            if medium not in self.topo.media:
+                raise LabError(f"medium override for {link.alias}: unknown medium {medium!r} "
+                               f"(known: {', '.join(self.topo.media)})")
+            out[link.canonical] = medium
+        return out
+
+    def medium(self, target: str) -> str:
+        """Medium name of a link, after the current overrides."""
+        link = self.resolve_link(target)
+        return self.medium_overrides.get(link.canonical, link.medium)
+
+    def medium_spec(self, target: str) -> Medium:
+        return self.topo.media[self.medium(target)]
+
+    def baseline(self, target: str) -> dict:
+        """The link's baseline as link_quality fields, e.g.
+        {"rate_mbit": 150, "delay_ms": 2, "jitter_ms": 1, "buffer_ms": 100}."""
+        return self.medium_spec(target).baseline()
+
+    def ospf_cost(self, target: str) -> int:
+        """The link's OSPF cost as configured in topology.yaml."""
+        return self.resolve_link(target).cost
+
     # --- render ----------------------------------------------------------------
     def _router_views(self) -> list[RouterView]:
         views = []
@@ -131,7 +203,7 @@ class Lab:
                 ep, peer = link.endpoint_of(r), link.peer_of(r)
                 ifaces.append(RouterIface(
                     name=ep.iface, address=str(link.address_of(r)), cost=link.cost,
-                    description=f"to {peer.node} ({link.role}, {link.alias})"))
+                    description=f"to {peer.node} ({link.role}, {self.medium(link.canonical)}, {link.alias})"))
             for hname, h in self.topo.hosts.items():
                 if h.router == r:
                     ifaces.append(RouterIface(
@@ -147,11 +219,13 @@ class Lab:
                          address=str(h.address), gateway=str(h.gateway))
                 for n, h in self.topo.hosts.items()]
 
-    def render(self, ospf_profile: str = "default") -> Path:
-        """Write lab/build/<profile>/ (clab topology, frr.conf per router, daemons, log dirs)."""
+    def render(self, ospf_profile: str = "default", medium_overrides: dict[str, str] | None = None) -> Path:
+        """Write lab/build/<profile>/ (clab topology, frr.conf per router, daemons, log dirs,
+        media.json). medium_overrides ({"r1-r3": "wifi"}) apply to this lab until the next render."""
         if ospf_profile not in self.topo.ospf_profiles:
             raise LabError(f"unknown OSPF profile {ospf_profile!r} "
                            f"(known: {', '.join(self.topo.ospf_profiles)})")
+        self.medium_overrides = self._check_overrides(medium_overrides)
         out = self.lab_dir / "build" / ospf_profile
         out.mkdir(parents=True, exist_ok=True)
         env = jinja2.Environment(
@@ -170,6 +244,7 @@ class Lab:
         for r in routers:
             (out / r.name).mkdir(exist_ok=True)
             (out / r.name / "frr.conf").write_text(env.get_template("frr.conf.j2").render(ctx, r=r))
+        (out / "media.json").write_text(json.dumps(self.effective_media(), indent=2) + "\n")
         self.ospf_profile, self.build_dir = ospf_profile, out
         # Log dirs are only created here, never emptied: a running lab has them
         # bind-mounted. deploy() starts them fresh.
@@ -203,15 +278,101 @@ class Lab:
             raise LabError("render() the lab first")
         return self.build_dir / "logs" / router / "frr.log"
 
+    def effective_media(self) -> dict[str, dict]:
+        """Per link: medium name, whether it is overridden, and the baseline (for the run record)."""
+        return {link.canonical: {"alias": link.alias, "medium": self.medium(link.canonical),
+                                 "overridden": link.canonical in self.medium_overrides,
+                                 "baseline": self.baseline(link.canonical)}
+                for link in self.topo.links}
+
+    def baseline_args(self, target: str) -> list[str]:
+        """netem arguments of the link's baseline ([] = unshaped: no qdisc at all)."""
+        base = self.baseline(target)
+        return netem_args(**base) if is_shaped(**base) else []
+
     # --- deploy / destroy ------------------------------------------------------
     def deploy(self) -> None:
-        """Deploy (or redeploy) the lab from the rendered build dir; FRR logs start empty."""
+        """Deploy (or redeploy) the lab from the rendered build dir, then apply every
+        link's baseline (both ends) and check it is in force. FRR logs start empty."""
         if self.build_dir is None:
             self.render()
         self._prepare_logs(fresh=True)   # --reconfigure recreates the containers and their mounts
         res = _run(["containerlab", "deploy", "-t", str(self.clab_file), "--reconfigure"], timeout=300)
         if res.returncode != 0:
             raise LabError(f"containerlab deploy failed:\n{res.stdout}{res.stderr}")
+        self._state_file.write_text(json.dumps(
+            {"ospf_profile": self.ospf_profile, "medium_overrides": self.medium_overrides}) + "\n")
+        self.apply_baselines()
+        for r in self.topo.routers:
+            self.enable_debug_logging(r)
+        problems = self.check_baselines()
+        if problems:
+            raise LabError("link baselines not in force after deploy:\n  " + "\n  ".join(problems))
+
+    def enable_debug_logging(self, router: str) -> None:
+        """Switch on DEBUG_COMMANDS (SPF runs in frr.log) on a running router."""
+        args = [a for c in DEBUG_COMMANDS for a in ("-c", c)]
+        res = self.exec(router, "vtysh", "-d", "ospfd", *args)
+        if res.returncode != 0:
+            raise LabError(f"{router}: enabling debug logging failed: {(res.stdout + res.stderr).strip()}")
+
+    def apply_baselines(self) -> None:
+        """(Re)apply every link's baseline netem on both ends. Unshaped media get no qdisc."""
+        for link in self.topo.links:
+            args = self.baseline_args(link.canonical)
+            for ep in (link.a, link.b):
+                if args:
+                    cmd = ["tc", "qdisc", "replace", "dev", ep.iface, "root", "netem", *args]
+                else:
+                    cmd = ["tc", "qdisc", "del", "dev", ep.iface, "root"]
+                res = self.exec(ep.node, *cmd)
+                if res.returncode != 0 and args:
+                    raise LabError(f"{ep}: {' '.join(cmd)} failed: {res.stderr.strip()}")
+
+    def link_qdisc(self, node: str, iface: str) -> dict | None:
+        """The root qdisc of an interface as parsed `tc -j qdisc show` (None if not netem)."""
+        res = self.exec(node, "tc", "-j", "qdisc", "show", "dev", iface, "root")
+        try:
+            qdiscs = json.loads(res.stdout or "[]")
+        except json.JSONDecodeError:
+            return None
+        return next((q for q in qdiscs if q.get("kind") == "netem"), None)
+
+    def check_baselines(self) -> list[str]:
+        """Compare every router link end's netem with its baseline (rate, delay, limit).
+        Returns a list of problems; empty = all in force."""
+        problems = []
+        for link in self.topo.links:
+            want = self.baseline(link.canonical)
+            args = self.baseline_args(link.canonical)
+            for ep in (link.a, link.b):
+                q = self.link_qdisc(ep.node, ep.iface)
+                if not args:
+                    if q is not None:
+                        problems.append(f"{ep}: expected no netem, found one")
+                    continue
+                if q is None:
+                    problems.append(f"{ep}: no netem qdisc")
+                    continue
+                opts = q.get("options", {})
+                rate_bps = (opts.get("rate") or {}).get("rate", 0) * 8
+                delay_s = (opts.get("delay") or {}).get("delay", 0)
+                jitter_s = (opts.get("delay") or {}).get("jitter", 0)
+                if abs(jitter_s * 1000 - want.get("jitter_ms", 0)) > 0.01:
+                    problems.append(f"{ep}: jitter {jitter_s * 1000:g} ms, expected {want.get('jitter_ms', 0):g}")
+                extra = [k for k in ("loss-gemodel", "loss-state") if k in opts]
+                extra += [k for k, field in (("loss-random", "loss"), ("corrupt", "corrupt"),
+                                             ("reorder", "reorder"), ("duplicate", "duplicate"))
+                          if (opts.get(k) or {}).get(field, 0)]
+                if extra:
+                    problems.append(f"{ep}: unexpected {', '.join(extra)} (a fault is still active?)")
+                if "rate_mbit" in want and abs(rate_bps / 1e6 - want["rate_mbit"]) > 0.01 * want["rate_mbit"]:
+                    problems.append(f"{ep}: rate {rate_bps / 1e6:g} Mbit/s, expected {want['rate_mbit']:g}")
+                if abs(delay_s * 1000 - want["delay_ms"]) > 0.01:
+                    problems.append(f"{ep}: delay {delay_s * 1000:g} ms, expected {want['delay_ms']:g}")
+                if "limit" in args and opts.get("limit") != int(args[args.index("limit") + 1]):
+                    problems.append(f"{ep}: limit {opts.get('limit')}, expected {args[args.index('limit') + 1]}")
+        return problems
 
     def destroy(self) -> None:
         """Remove the lab; safe to call when nothing is deployed."""
@@ -222,6 +383,7 @@ class Lab:
         res = _run(cmd, timeout=180)
         if res.returncode != 0 and "no containers found" not in (res.stdout + res.stderr).lower():
             raise LabError(f"containerlab destroy failed:\n{res.stdout}{res.stderr}")
+        self._state_file.unlink(missing_ok=True)
 
     def is_deployed(self) -> bool:
         res = _run(["docker", "ps", "-q", "--filter", f"label=containerlab={self.name}"])
@@ -231,14 +393,20 @@ class Lab:
     def exec(self, node: str, *cmd: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
         return _run(["docker", "exec", self.container(node), *cmd], timeout=timeout)
 
-    def vtysh_json(self, router: str, command: str) -> dict:
-        res = self.exec(router, "vtysh", "-c", command)
+    def vtysh_json(self, router: str, command: str, daemon: str, timeout: float = 10) -> dict:
+        """Run a `show ... json` command against ONE daemon (vtysh -d): plain vtysh blocks
+        while any daemon of the router, watchfrr included, is frozen."""
+        try:
+            res = self.exec(router, "vtysh", "-d", daemon, "-c", command, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise LabError(f"{router}: vtysh -d {daemon} -c {command!r} timed out ({daemon} frozen?)") from None
         if res.returncode != 0:
-            raise LabError(f"{router}: vtysh -c {command!r} failed: {res.stderr.strip()}")
+            raise LabError(f"{router}: vtysh -d {daemon} -c {command!r} failed: "
+                           f"{(res.stdout + res.stderr).strip()}")
         return json.loads(res.stdout or "{}")
 
     def ospf_full_neighbors(self, router: str) -> int:
-        data = self.vtysh_json(router, "show ip ospf neighbor json")
+        data = self.vtysh_json(router, "show ip ospf neighbor json", "ospfd")
         return sum(1 for entries in data.get("neighbors", {}).values() for e in entries
                    if str(e.get("nbrState", "")).startswith("Full"))
 
@@ -248,9 +416,30 @@ class Lab:
                         timeout=count * timeout_s + 5)
         return res.returncode == 0
 
+    def congestion_controls(self, node: str) -> list[str]:
+        """TCP congestion control algorithms the kernel offers (it is shared by all containers)."""
+        res = self.exec(node, "cat", "/proc/sys/net/ipv4/tcp_available_congestion_control")
+        return res.stdout.split()
+
+    def ensure_congestion_control(self, name: str, node: str | None = None) -> None:
+        """Make sure TCP congestion control `name` (e.g. "bbr") is available before a run uses
+        it. The lab's containers are privileged, so the kernel autoloads tcp_<name> when a
+        process asks for it (measured: `iperf3 -C bbr` loaded tcp_bbr). If it isn't loaded
+        yet, trigger that by setting the node's default to it and back."""
+        node = node or next(iter(self.topo.hosts))
+        if name in self.congestion_controls(node):
+            return
+        key = "net.ipv4.tcp_congestion_control"
+        current = self.exec(node, "sysctl", "-n", key).stdout.strip() or "cubic"
+        self.exec(node, "sysctl", "-w", f"{key}={name}")
+        self.exec(node, "sysctl", "-w", f"{key}={current}")
+        if name not in self.congestion_controls(node):
+            raise LabError(f"TCP congestion control {name!r} is not available: is the kernel module "
+                           f"tcp_{name} installed? (setup/verify.sh checks it)")
+
     def ospf_routes(self, router: str) -> dict[str, list[str]]:
         """OSPF routes in the RIB: prefix -> sorted next-hop interfaces."""
-        data = self.vtysh_json(router, "show ip route ospf json")
+        data = self.vtysh_json(router, "show ip route ospf json", "zebra")
         return {prefix: sorted(nh.get("interfaceName", "") for e in entries if e.get("selected")
                                for nh in e.get("nexthops", []) if nh.get("active"))
                 for prefix, entries in data.items()}

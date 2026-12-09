@@ -2,8 +2,11 @@
 ! Router {{ r.name }}, OSPF profile "{{ profile_name }}".
 frr defaults traditional
 hostname {{ r.name }}
-log file /var/log/frr/frr.log informational
+log file /var/log/frr/frr.log debugging
 log timestamp precision 3
+! 'debugging' so SPF runs reach the log. The debug flag itself is enabled at
+! runtime by labctl (Lab.enable_debug_logging): in FRR 10.7 a 'debug' line here shows in
+! running-config but does not switch the debug on. Only enabled categories log at debug level.
 service integrated-vtysh-config
 !
 ip forwarding

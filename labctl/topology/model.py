@@ -35,6 +35,33 @@ def router_number(name: str) -> int:
     return int(m.group(1))
 
 
+class Medium(BaseModel):
+    """Physical medium of a link: its baseline netem state (docs/CONTRACTS.md, section 2)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rate_mbit: float | None = Field(None, gt=0)      # None = not rate-limited
+    delay_ms: float = Field(0, ge=0)
+    jitter_ms: float = Field(0, ge=0)
+    buffer_ms: float | None = Field(None, gt=0)      # queue depth at the link rate
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> Medium:
+        if self.jitter_ms and not self.delay_ms:
+            raise ValueError("jitter_ms needs delay_ms > 0")
+        return self
+
+    def baseline(self) -> dict:
+        """The link_quality fields this medium sets (rate omitted when unlimited)."""
+        out = {"delay_ms": self.delay_ms, "jitter_ms": self.jitter_ms}
+        if self.rate_mbit is not None:
+            out["rate_mbit"] = self.rate_mbit
+        if self.buffer_ms is not None:
+            out["buffer_ms"] = self.buffer_ms
+        return out
+
+
 class Link(BaseModel):
     """A point-to-point router link."""
 
@@ -44,6 +71,7 @@ class Link(BaseModel):
     b: Endpoint
     subnet: IPv4Network
     cost: int = Field(gt=0, lt=65536)
+    medium: str
     role: str = ""
 
     @field_validator("a", "b", mode="before")
@@ -88,6 +116,7 @@ class Host(BaseModel):
     router_iface: str
     iface: str
     subnet: IPv4Network
+    medium: str = "lan"
 
     @property
     def gateway(self) -> IPv4Address:
@@ -122,6 +151,7 @@ class OspfProfile(BaseModel):
 class Topology(BaseModel):
     name: str
     routers: list[str]
+    media: dict[str, Medium]
     links: list[Link]
     hosts: dict[str, Host]
     ospf_profiles: dict[str, OspfProfile]
@@ -143,6 +173,9 @@ class Topology(BaseModel):
 
         aliases: set[frozenset[str]] = set()
         for link in self.links:
+            if link.medium not in self.media:
+                raise ValueError(f"link {link.canonical}: unknown medium {link.medium!r} "
+                                 f"(known: {', '.join(self.media)})")
             for ep in (link.a, link.b):
                 if ep.node not in self.routers:
                     raise ValueError(f"link {link.canonical}: {ep.node} is not a router")
@@ -154,6 +187,8 @@ class Topology(BaseModel):
         for name, h in self.hosts.items():
             if h.router not in self.routers:
                 raise ValueError(f"host {name}: {h.router} is not a router")
+            if h.medium not in self.media:
+                raise ValueError(f"host {name}: unknown medium {h.medium!r}")
             claim(h.router, h.router_iface, f"host {name}")
             claim(name, h.iface, f"host {name}")
         if "default" not in self.ospf_profiles:

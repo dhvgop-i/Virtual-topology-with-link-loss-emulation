@@ -177,10 +177,10 @@ Then log out and back in. Membership in `docker` lets you use Docker without sud
 ### 5. Kernel modules
 
 ```bash
-/usr/sbin/modinfo -n sch_netem veth
+/usr/sbin/modinfo -n sch_netem veth sch_ingress cls_matchall act_gact tcp_bbr
 ```
 
-*Why:* netem (delay, loss, …) needs `sch_netem`, and Containerlab links are veth pairs. Both are only checked, not loaded at boot: running `tc ... netem` inside a container loads `sch_netem` automatically (confirmed on the first machine). The orchestration also runs `modprobe sch_netem` before a run as a fallback.
+*Why:* netem (delay, loss, …) needs `sch_netem`, and Containerlab links are veth pairs. `node_freeze` drops all incoming traffic with an ingress `matchall` filter (`sch_ingress`, `cls_matchall`, `act_gact`), and TCP runs with BBR need `tcp_bbr`. They are only checked, not loaded at boot: the lab's containers are privileged, so the kernel loads each module the first time a container uses it (confirmed on the first machine for all six). `Lab.ensure_congestion_control("bbr")` triggers the load of `tcp_bbr` before a run if needed.
 
 ### 6. Images
 
@@ -293,8 +293,16 @@ containerlab destroy -t setup/smoke-lab/smoke.clab.yml --cleanup
 ```
 `verify.sh` also does this by itself before deploying.
 
+### Tests
+```bash
+.venv/bin/python -m pytest              # offline: models, topology, fault planners and injector (~3 s)
+.venv/bin/python -m labctl.topology deploy --ospf tuned
+.venv/bin/python -m pytest -m lab       # integration tests against the deployed lab (~30 s)
+```
+The offline tests work on a temp copy of `lab/`, so they never touch a running lab. The lab tests revert every fault they apply and check that the baselines are back.
+
 ### Known behaviour: node restart loses links
-`docker stop` followed by `docker start` on a Containerlab node leaves it **without its data interfaces** (`eth1`, …), because the veth pairs are destroyed together with the container's network namespace. `verify.sh` reports this as INFO; it's not a failure. The project emulates node failures with `docker pause`/`unpause`, or with an in-place reboot (interfaces down, restart FRR, interfaces up), not with stop/start.
+`docker stop` followed by `docker start` on a Containerlab node leaves it **without its data interfaces** (`eth1`, …), because the veth pairs are destroyed together with the container's network namespace. `verify.sh` reports this as INFO; it's not a failure. The project emulates node failures with `docker pause`/`unpause` (`node_freeze`), or with an in-place reboot (`node_reboot`: interfaces down, FRR stopped and restarted under a frozen `watchfrr`, interfaces up), not with stop/start.
 
 ---
 

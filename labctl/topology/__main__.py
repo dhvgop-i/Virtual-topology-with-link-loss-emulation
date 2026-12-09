@@ -32,6 +32,12 @@ def main() -> int:
             if not lab.is_deployed():
                 print(f"{lab.name} is not deployed")
                 return 1
+            print(f"OSPF profile: {lab.ospf_profile}")
+            for link in lab.links:
+                tag = " (override)" if link.canonical in lab.medium_overrides else ""
+                print(f"{link.alias:6} {lab.medium(link.alias):9}{tag} netem {' '.join(lab.baseline_args(link.alias)) or '-'}")
+            problems = lab.check_baselines()
+            print("baselines: all in force" if not problems else "baselines NOT in force:\n  " + "\n  ".join(problems))
             for r in lab.routers:
                 print(f"{r}: {lab.ospf_full_neighbors(r)}/{len(lab.topo.links_of(r))} OSPF neighbors Full")
             for a in lab.hosts:
