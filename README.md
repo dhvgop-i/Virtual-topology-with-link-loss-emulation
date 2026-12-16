@@ -15,17 +15,9 @@ Five FRR routers (OSPF, optionally BFD) and two hosts in Containerlab, on one Li
 Links are fiber, copper, microwave and LTE, each with a rate, delay and buffer emulated by
 `tc netem`; a profile can turn any link into Wi-Fi.
 
-```
-            fiber 1G (10)          fiber 1G (10)
-   h1 ── r1 ───────────── r2 ──────────────── r4 ── h2
-          │ \               │ copper 100M (15)  / │
-          │  \ microwave    │                  /  │
-          │   \ 400M (20)   r3 ── microwave ──/   │
-          │                      400M (20)        │
-          └── LTE 20M (50) ── r5 ── LTE 20M (50) ─┘
-```
+![Test network topology](docs/topology.png)
 
-Numbers in brackets are OSPF costs. Every experiment can run with default OSPF timers
+Numbers on the links are OSPF costs. Every experiment can run with default OSPF timers
 (hello 10 s, dead 40 s), tuned timers (1 s / 3 s) or BFD (3 × 100 ms).
 
 ## Quick start
