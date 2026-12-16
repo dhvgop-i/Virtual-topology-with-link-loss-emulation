@@ -1,0 +1,42 @@
+# The primary fiber is cut, traffic fails over to the microwave backup, then a storm passes.
+#
+# Setup:      fiber r2-r4 is cut (stays cut). Traffic moves to the microwave r1-r3-r4
+#             (cost 40; r1-r2-r3-r4 over copper costs 45). Then a convective storm crosses the
+#             23 GHz, 5 km hop r1-r3: rain builds over 40 s to 100 mm/h, holds 20 s, passes
+#             in 40 s.
+# Physically: rain attenuation (ITU-R P.838 k, alpha; P.530 path reduction) eats the fade
+#             margin; adaptive modulation steps down (1024QAM -> ... -> QPSK): capacity
+#             400 -> 65 Mbit/s; at the peak the margin is gone: errors, then loss of frame
+#             sync (link down); the reverse as the rain passes.
+# OSPF/BFD:   OSPF sees nothing until the link is down (the carrier drops at the peak): it
+#             routes over a hop with a sixth of its capacity, then fails over to the copper
+#             path, and back when the link returns.
+# UDP (30M):  fine until the capacity falls under 30 Mbit/s plus TCP's share: queueing delay,
+#             then loss; an outage at the link drop.
+# TCP:        goodput follows the modulation steps down.
+# Metrics:    blind spot of the rain event; TCP drop; outage at the drop; link rate panel.
+#             With bandwidth_notification: true the cost follows the rate and traffic leaves
+#             the microwave before it fails.
+name: microwave-rain-fade
+description: >
+  After the primary fiber r2-r4 is cut, a storm passes over the r1-r3 microwave backup:
+  adaptive modulation cuts its capacity to a sixth and the link drops at the rain's peak.
+  OSPF keeps routing over the degraded hop until it is down.
+seed: 14
+ospf_profile: tuned
+baseline: 15s
+duration: 130s
+cooldown: 15s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 30M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - {id: cut-primary, at: 5s, action: link_down, target: r2-r4}
+  - id: rain
+    after: cut-primary
+    delay: 10s
+    action: link_quality
+    target: r1-r3
+    model: {name: rain_fade, frequency_ghz: 23, length_km: 5, peak_mm_h: 100, build_s: 40, hold_s: 20, decay_s: 40}
+    update: 1s

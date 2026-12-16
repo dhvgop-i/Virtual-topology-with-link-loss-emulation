@@ -1,0 +1,35 @@
+# Live demo (~2 min with deploy and report): a fiber cut, then a storm on the backup.
+#
+# Cause:      the primary fiber r2-r4 is cut; 5 s later a fast storm crosses the 23 GHz
+#             microwave backup r1-r3 (build 15 s, peak 120 mm/h for 10 s, passes in 15 s).
+# Physically: adaptive modulation steps the microwave down from 400 to ~65 Mbit/s, then the
+#             link drops at the peak and comes back as the rain passes.
+# OSPF/BFD:   BFD timers: the cut is detected in milliseconds. Bandwidth notification raises the
+#             microwave's OSPF cost with every modulation step, so the traffic moves to the
+#             copper path (r1-r2-r3-r4) BEFORE the microwave fails: no outage at the peak.
+# UDP (30M), TCP: an outage of milliseconds at the cut; TCP follows the capacity.
+# Metrics:    the timeline's path, link rate and OSPF cost panels; per-event table: adjacency
+#             lost (ms), connectivity back, blind spot ~0 with notification.
+name: demo
+description: >
+  Live demo: the primary fiber r2-r4 is cut, then a storm hits the microwave backup r1-r3.
+  With bandwidth notification OSPF moves the traffic off the fading microwave before it drops.
+seed: 1
+ospf_profile: bfd
+baseline: 10s
+duration: 50s
+cooldown: 10s
+bandwidth_notification: true
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 30M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - {id: cut-primary, at: 3s, action: link_down, target: r2-r4, duration: 45s}
+  - id: storm
+    after: cut-primary
+    delay: 5s
+    action: link_quality
+    target: r1-r3
+    model: {name: rain_fade, frequency_ghz: 23, length_km: 5, peak_mm_h: 120, build_s: 15, hold_s: 10, decay_s: 15}
+    update: 1s

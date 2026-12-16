@@ -1,10 +1,11 @@
-"""Physical link models (docs/CONTRACTS.md, section 5; formulas and sources: docs/MODELS.md).
+"""Physical link models (formulas and sources: docs/MODELS.md).
 
     from labctl.models import build_model, cost_for_rate, MODELS
     m = build_model({"name": "rain_fade", "frequency_ghz": 23, ...}, seed=42, baseline=lab.baseline("r1-r3"))
     m.duration          # seconds, or None = until the profile ends
     m.params_at(t)      # {"rate_mbit": ..., "loss_pct": ..., "link": "up"}
     m.next_change(t)    # next instant the output jumps, or None
+    notified_cost(130.6, 20, 400)   # 61: OSPF cost under bandwidth notification
 """
 from __future__ import annotations
 
@@ -50,4 +51,15 @@ def cost_for_rate(rate_mbit: float, reference_mbit: float = REFERENCE_MBIT) -> i
     return max(1, min(65535, round(reference_mbit / rate_mbit)))
 
 
-__all__ = ["MODELS", "REFERENCE_MBIT", "Model", "build_model", "cost_for_rate"]
+def notified_cost(rate_mbit: float, configured_cost: int, baseline_rate_mbit: float | None) -> int:
+    """OSPF cost under bandwidth notification: the link's configured cost scaled by the capacity
+    it lost (configured x baseline rate / rate), so a link at its full rate keeps the cost the
+    topology gives it. Without a baseline rate, cost_for_rate(). Clamped to 1-65535."""
+    if not baseline_rate_mbit:
+        return cost_for_rate(rate_mbit)
+    if rate_mbit <= 0:
+        return 65535
+    return max(1, min(65535, round(configured_cost * baseline_rate_mbit / rate_mbit)))
+
+
+__all__ = ["MODELS", "REFERENCE_MBIT", "Model", "build_model", "cost_for_rate", "notified_cost"]

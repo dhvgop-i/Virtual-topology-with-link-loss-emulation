@@ -1,6 +1,6 @@
 # Link media and physical models
 
-This file records the numbers behind the emulated links: the link media and their baselines, the CPU calibration, and every physical model's formulas, parameters and sources. It is also the input for the defense's "accuracy limitations" part.
+This file records the numbers behind the emulated links: the link media and their baselines, the CPU calibration, and every physical model's formulas, parameters and sources.
 
 ## 1. Link media
 
@@ -25,7 +25,7 @@ Defined in `lab/topology.yaml` and applied by `Lab.deploy()` as a netem baseline
 | microwave 400 Mbit/s | spectral-efficiency class 7 (1024QAM) on a 56 MHz channel: minimum payload 392 Mbit/s [ETSI EN 302 217-2-2, Table E.8b] | sourced |
 | wifi 150 Mbit/s | 802.11n, 1 spatial stream, 40 MHz, MCS 7, short guard interval: PHY rate 150 Mbit/s [IEEE 802.11 HT]. The MAC delivers less (headers, contention, ACKs): a limitation | sourced |
 | lte 20 Mbit/s, 30 ms | between the median (9.2 Mbit/s) and 95th percentile (24.2 Mbit/s) LTE TCP downlink throughput; median handshake RTT 70 ms ≈ 2 × 30 ms + the server side [Huang 2013, Table 1] | sourced |
-| copper 0.1 ms, microwave 0.2 ms, wifi 2 ms ± 1, lte jitter 5 ms, every buffer | typical orders of magnitude | **nominal**: replace or cite before the final report |
+| copper 0.1 ms, microwave 0.2 ms, wifi 2 ms ± 1, lte jitter 5 ms, every buffer | typical orders of magnitude, not taken from a specific source | nominal |
 
 How the baseline becomes netem (`labctl/topology/netem.py`):
 - `rate` = the medium's rate; `delay` and `jitter` as given.
@@ -36,29 +36,31 @@ How the baseline becomes netem (`labctl/topology/netem.py`):
 
 **Question:** is the emulated link the bottleneck, or the host's CPU? If the CPU, every rate measurement would show the laptop, not the network.
 
-Measured 2026-12-09 on the reference machine: AMD Ryzen 7 7735HS (8 cores, 16 threads), Debian 13, kernel 6.16, iperf3 3.21 in netshoot. Traffic h1 → h2 across 3 router hops, single runs.
+Measured 2026-12-10 on the reference machine: AMD Ryzen 7 7735HS (8 cores, 16 threads), Debian 13, kernel 6.16, iperf3 3.21 in netshoot. Traffic h1 → h2 across 3 router hops. Every lab link has **MTU 1500** (`mtu` in `lab/topology.yaml`): Containerlab's default is 9500, which made iperf3 send 9448-byte datagrams and TCP 9 KB segments, and made the netem queue limits (sized for 1500-byte packets) about 6 times deeper than intended. The first calibration (2026-12-09, MTU 9500: 11.4 Gbit/s single-stream TCP) is superseded.
 
-**Without any rate limit (plain veth):**
+**Without any rate limit (plain veth, primary path unshaped):**
 
 | Traffic | Result |
 |---|---|
-| TCP, 1 stream | 11.4 Gbit/s |
-| TCP, 4 streams | 40.9 Gbit/s |
-| UDP at 3 Gbit/s | 3.0 Gbit/s, 0.02 % loss |
+| TCP, 1 stream (3 runs) | 2.67–2.68 Gbit/s |
+| UDP, 1400-byte datagrams, unlimited sending rate | 1.89 Gbit/s, 0 % loss (limited by the single sender) |
 
-**With the media baselines** (UDP offered at about twice the link rate; TCP 1 stream, CUBIC):
+**With the media baselines** (UDP offered at twice the link rate, measured at the receiver; TCP 1 stream, CUBIC, 3 runs of 10 s; the path is forced by taking the better paths' r1 interfaces down):
 
-| Path | Bottleneck medium | UDP delivered (receiver) | TCP goodput | TCP mean RTT under load | Idle RTT (ping) |
-|---|---|---|---|---|---|
-| r1-r2-r4 | fiber 1000 | 910 Mbit/s | 993 Mbit/s, 0 retransmissions | 26.7 ms | 1.05 ms |
-| r1-r3-r4 | microwave 400 | 419 Mbit/s | 397 Mbit/s, 0 retransmissions | 67.1 ms | 1.03 ms |
-| r1-r5-r4 | lte 20 | 19.6 Mbit/s | 19 Mbit/s, 0 retransmissions | 478.5 ms | 121 ms |
+| Path | Bottleneck medium | UDP delivered | TCP goodput | Retransmissions per run | TCP mean RTT under load | Idle RTT (ping) |
+|---|---|---|---|---|---|---|
+| r1-r2-r4 | fiber 1000 | 971 Mbit/s | 956 Mbit/s | 0–1 | 27–29 ms | 1.07 ms |
+| r1-r3-r4 | microwave 400 | 389 Mbit/s | 382 Mbit/s | 1–88 | 27–47 ms | 1.12 ms |
+| r1-r5-r4 | lte 20 | see below | 18 Mbit/s | 34–158 | 358–370 ms | 121 ms |
 
 **Conclusions:**
-- The fastest medium (1 Gbit/s) is below 10 % of what the CPU forwards (11.4 Gbit/s single-stream TCP), so **no scaling is needed** on this machine. Every machine that runs experiments must be checked the same way; the rule is that the fastest medium stays at most half of the CPU's maximum.
-- TCP fills each link to its nominal rate. Its RTT under load grows from about 1 ms to 27–67 ms (and 478 ms on LTE) because the buffers fill: realistic bufferbloat, and visible in the metrics.
-- The idle RTT on the last-resort path is 121 ms because it crosses **two** LTE links (r1-r5 and r5-r4), each 30 ms one way. *(Open question)* A real LTE backup has one radio hop; making r5-r4 fiber (r5 = the provider's LTE gateway) would be more realistic.
-- **UDP throughput must be read at the receiver** (`end.sum_received` or the server's per-interval output). The client-side `end.sum` reports the *sending* rate, and its loss count is over a longer window than the sender's, because the buffers keep delivering after the sender stops. Computing "sent × (1 − loss)" gave 27 Mbit/s on a 20 Mbit/s link; the receiver measured 19.6 Mbit/s.
+- The fastest medium (1 Gbit/s) is 37 % of what the CPU forwards with single-stream TCP (2.68 Gbit/s), so **no scaling is needed** on this machine. Every machine that runs experiments must be checked the same way; the rule is that the fastest medium stays at most half of the CPU's maximum.
+- Goodput is about 96 % of the nominal rate: netem's `rate` counts whole Ethernet frames (1514 bytes), and iperf3 counts payload (1460 bytes for UDP, 1448 for TCP): 1460 / 1514 = 0.964.
+- TCP fills each link. Its RTT under load grows from about 1 ms to 27–47 ms (about 360 ms on LTE) because the buffers fill: realistic bufferbloat, and visible in the metrics.
+- The idle RTT on the last-resort path is 121 ms because it crosses **two** LTE links (r1-r5 and r5-r4), each 30 ms one way. A real LTE backup has one radio hop, so this path is slower than it would be in practice; making r5-r4 fiber (r5 as the provider's LTE gateway) would be closer to reality.
+- **Overload starves OSPF (measured, `tuned` profile).** UDP offered at 40 Mbit/s over the 20 Mbit/s LTE path loses 51 % of its packets in the full 300 ms FIFO, and the OSPF hellos are lost with them: r5 dropped its adjacency with r1 three times in 45 s (`InactivityTimer`, dead interval 3 s), and each time the only remaining path to h2 vanished for about a second. Real routers queue their own control traffic ahead of data (IP precedence 6); a single netem is one FIFO. At 15 Mbit/s (below capacity) the same path delivered 15.0 Mbit/s without loss. It also showed up in `wifi-walk-away-and-back`: once the Wi-Fi rate fell below the offered 10 Mbit/s (~85 m), the r1-r2 adjacency flapped five times before the link actually dropped, so OSPF reacted to its own lost hellos rather than to the link.
+  **Every link therefore has a control band** (CONTRACTS §2): OSPF, BFD and ARP bypass the data queue. Checked with `tests/test_run.py::test_control_priority_keeps_ospf_alive_under_overload` (60 Mbit/s into the 20 Mbit/s LTE path for 16 s): with the band the r1-r5 adjacency stays Full; with `control_priority: false` it drops. The shared-FIFO behaviour stays available per profile, as the failure mode of a network without control-plane QoS.
+- **UDP throughput must be read at the receiver, per interval** (the server's `--json-stream` interval reports). The client-side `end.sum` reports the *sending* rate. The server's own end summary is unusable for UDP: its `bytes` and `bits_per_second` are 0 in iperf3 3.21, and the test keeps running after the sender stops.
 
 ## 3. Physical models
 
@@ -166,9 +168,13 @@ Example (23 GHz, 5 km, peak 60 mm/h, defaults): 400 → 280 Mbit/s at 15 mm/h, 1
 
 **Limitation:** the load's time behaviour (step, interval) isn't taken from a measurement; the paper gives distributions, not dynamics.
 
-### 3.8 Bandwidth notification: `cost_for_rate`
+### 3.8 Bandwidth notification: `notified_cost`
 
-cost = 10 000 Mbit/s ÷ rate, clamped to 1–65535 (the OSPF cost formula with a reference bandwidth [RFC 2328 leaves the cost to the operator; Cisco and FRR use reference ÷ bandwidth]). The 10 Gbit/s reference gives the 1 Gbit/s fiber its configured cost of 10. *(Open question)* The other configured costs (microwave 20, copper 15, LTE 50) aren't reference ÷ rate (that would be 25, 100 and 500), so the first notification on a microwave link at full rate would already change its cost from 20 to 25. Either derive all costs from the rates, or scale each link's own cost.
+When a link's capacity drops (adaptive modulation on microwave, MCS steps on Wi-Fi), a router with bandwidth notification raises the link's OSPF cost, so SPF can move traffic to a path with more capacity. RFC 2328 leaves the cost to the operator; Cisco and FRR derive it as reference bandwidth ÷ interface bandwidth.
+
+The engine uses **cost = configured cost × baseline rate ÷ current rate**, clamped to 1–65535 (`notified_cost`). The configured costs in `topology.yaml` (fiber 10, microwave 20, copper 15, LTE 50) don't follow one reference bandwidth (reference ÷ rate with 10 Gbit/s would give 10, 25, 100 and 500), so the plain formula would change a microwave link's cost from 20 to 25 at full rate, before any fade. Scaling each link's own cost keeps the topology's cost design at full rate and grows the cost in proportion to the capacity lost: microwave 400 → 200 Mbit/s doubles its cost from 20 to 40. `cost_for_rate` (10 000 Mbit/s ÷ rate) remains as the fallback for a medium without a rate.
+
+Checked on the lab (2026-12-10, fiber r2–r4 cut, then `rain_fade` on r1–r3): the cost followed the modulation steps 20 → 22 → 25 → … → 122; at 25 r1 had two equal-cost paths (r1-r3-r4 and r1-r2-r3-r4, 45 each) and at 29 it moved all traffic to the copper path, before the microwave link went down at the rain's peak.
 
 ## 4. Sources
 

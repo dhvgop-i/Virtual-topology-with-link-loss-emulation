@@ -1,4 +1,4 @@
-"""Topology API (docs/CONTRACTS.md, section 3)."""
+"""Topology API."""
 from .lab import Lab, LabError
 from .model import Endpoint, Host, Link, Medium, OspfProfile, Topology
 from .netem import netem_args

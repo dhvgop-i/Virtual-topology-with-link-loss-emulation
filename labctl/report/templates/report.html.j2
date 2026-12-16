@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ meta.profile }} run report</title>
+<style>
+  :root { color-scheme: light; --text: #0b0b0b; --text-2: #52514e; --line: #e4e3df; --surface: #fcfcfb;
+          --bad: #b42318; --ok: #067647; }
+  body { margin: 0; background: #fff; color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 8px; }
+  p.lead { color: var(--text-2); margin: 0 0 16px; max-width: 80ch; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 12px 0; }
+  .meta dt { color: var(--text-2); }
+  .meta dd { margin: 0; }
+  .status-ok { color: var(--ok); font-weight: 600; }
+  .status-bad { color: var(--bad); font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  img.timeline { width: 100%; height: auto; border: 1px solid var(--line); }
+  code { font-size: 12px; }
+  .muted { color: var(--text-2); }
+  details { margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>{{ meta.profile }}</h1>
+{% if meta.description %}<p class="lead">{{ meta.description }}</p>{% endif %}
+<dl class="meta">
+  <dt>Status</dt><dd class="{{ 'status-ok' if meta.status == 'ok' else 'status-bad' }}">{{ meta.status }}{% if meta.get('error') %}: {{ meta.error }}{% endif %}</dd>
+  <dt>Started</dt><dd>{{ started }} on {{ meta.host }}</dd>
+  <dt>OSPF profile</dt><dd>{{ meta.ospf_profile }}{% if meta.converged_s is defined %} (converged in {{ meta.converged_s | num(1) }} s){% endif %}</dd>
+  <dt>Timing</dt><dd>baseline {{ meta.baseline_s }} s, profile {{ meta.duration_s }} s, cooldown {{ meta.cooldown_s }} s</dd>
+  <dt>Seed</dt><dd>{{ meta.seed }}{% if meta.repeat %}, repeat {{ meta.repeat }}{% endif %}</dd>
+  <dt>Code</dt><dd><code>{{ (meta.git.commit or 'unknown')[:12] }}</code>{% if meta.git.dirty %} with uncommitted changes{% endif %}</dd>
+  {% if lag %}<dt>Scheduler lag</dt><dd>median {{ lag.median | num(1) }} ms, max {{ lag.max | num(1) }} ms over {{ lag.n }} planned actions</dd>{% endif %}
+</dl>
+
+<h2>Timeline</h2>
+{% if image %}
+<img class="timeline" src="{{ image }}" alt="Timeline of the run: active path, RTT, UDP and TCP throughput, with the faults shaded">
+<p class="muted">Shaded bands: faults, from apply to revert. Dashed lines: profile start (t = 0) and end.</p>
+{% else %}<p class="muted">No samples to plot.</p>{% endif %}
+
+<h2>Events</h2>
+{% if rows %}
+<div class="scroll"><table>
+<tr><th>Event</th><th>Action</th><th>Target</th><th class="num">Applied, t (s)</th><th class="num">Reverted, t (s)</th>
+<th class="num">Lag apply / revert (ms)</th><th class="num">Apply took (ms)</th><th>Outage while active{% if probe %} ({{ probe }}){% endif %}</th><th>Outage after revert</th></tr>
+{% for r in rows %}
+<tr><td>{{ r.w.event_id }}</td><td>{{ r.w.action }}</td><td><code>{{ r.w.target }}</code></td>
+<td class="num">{{ r.t_apply | num(3) }}</td><td class="num">{{ r.t_revert | num(3) }}{% if r.w.revert_event == 'cleanup' %} (cleanup){% endif %}</td>
+<td class="num">{{ r.w.apply_lag_ms | num(1) }} / {{ r.w.revert_lag_ms | num(1) }}</td><td class="num">{{ r.w.apply_exec_ms | num(1) }}</td>
+<td>{% if r.during %}{{ r.during.count }}×, longest {{ r.during.longest | num(3) }} s, {{ r.during.lost }} probes lost{% if r.during.open %}, no reply until the probe ended{% endif %}{% else %}none{% endif %}</td>
+<td>{% if r.failback %}{{ r.failback.count }}×, longest {{ r.failback.longest | num(3) }} s, {{ r.failback.lost }} lost{% else %}none{% endif %}</td></tr>
+{% endfor %}
+</table></div>
+{% else %}<p class="muted">No fault was applied.</p>{% endif %}
+{% if events %}
+{% set routing = ["active_s", "adj_down_s", "spf_s", "reroute_s", "restored_s", "outage_max_s", "lost_probes", "failback_outage_s", "path_back_s"] %}
+{% set traffic = ["udp_loss_pct", "udp_bad_s", "udp_jitter_ms", "tcp_pre_mbps", "tcp_during_mbps", "tcp_drop_pct", "tcp_retransmits", "tcp_lag_s", "tcp_recovered_s", "blind_udp_s", "blind_tcp_s"] %}
+<h2>Routing reaction per event</h2>
+<div class="scroll"><table>
+<tr><th>Event</th>{% for k in routing %}<th class="num">{{ metric_names[k][0] }}{% if metric_names[k][1] %} ({{ metric_names[k][1] }}){% endif %}</th>{% endfor %}</tr>
+{% for e in events %}<tr><td>{{ e.id }} <span class="muted">{{ e.action }}</span></td>{% for k in routing %}<td class="num">{{ e.m[k] | num(3 if k.endswith('_s') else 0) }}</td>{% endfor %}</tr>{% endfor %}
+</table></div>
+<p class="muted">Times after the event's first apply; "failback outage" and "path back" after its last revert. Adjacency lost and first SPF come from the FRR logs (ms precision); path changed and path back from the route polls (every 0.5 s); outages and connectivity back from the ping probe's reply timestamps.</p>
+<h2>Traffic impact per event</h2>
+<div class="scroll"><table>
+<tr><th>Event</th>{% for k in traffic %}<th class="num">{{ metric_names[k][0] }}{% if metric_names[k][1] %} ({{ metric_names[k][1] }}){% endif %}</th>{% endfor %}</tr>
+{% for e in events %}<tr><td>{{ e.id }}</td>{% for k in traffic %}<td class="num">{{ e.m[k] | num(1 if k.endswith(('_mbps', '_pct', '_ms')) else (0 if k == 'tcp_retransmits' else 2)) }}</td>{% endfor %}</tr>{% endfor %}
+</table></div>
+<p class="muted">While the event is active, from iperf3's reporting intervals (one interval of resolution). "TCP before" = the 5 s before the event, the reference for the drop and the recovery. "TCP silent after connectivity back" = from the first ping reply after the outage to the start of the first interval in which TCP carried at least 1 % of its earlier goodput (the gap between routing recovery and TCP recovery). "TCP recovered" = from the revert to the end of the first interval at 90 % of the earlier goodput. <b>Blind spot</b> = time in which UDP lost more than 5 % (or TCP fell below half of its earlier goodput) while the routers still sent h1 → h2 traffic over the faulty link or node.</p>
+<p class="muted">Per-event values are also in <code>report/metrics.json</code>.</p>
+{% endif %}
+{% if failed %}
+<h2>Failed or skipped</h2>
+<table><tr><th class="num">t (s)</th><th>Event</th><th>Phase</th><th>Error</th></tr>
+{% for e in failed %}<tr><td class="num">{{ e.t | num(3) }}</td><td>{{ e.event_id }}</td><td>{{ e.phase }}</td><td>{{ e.error }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>Path h1 → h2</h2>
+{% if path %}
+<table><tr><th class="num">t (s)</th><th>Path (from the routers' OSPF next hops)</th></tr>
+{% for p in path %}<tr><td class="num">{{ p.t | num(3) }}</td><td><code>{{ p.path }}</code></td></tr>{% endfor %}
+</table>
+<p class="muted">"x" = the last router listed had no route; "?" = no data from it; "*" = equal-cost next hops.</p>
+{% else %}<p class="muted">No route samples.</p>{% endif %}
+
+<h2>OSPF adjacency changes (FRR logs)</h2>
+{% if adjacency %}
+<table><tr><th class="num">t (s)</th><th>Router</th><th>Neighbor</th><th>Interface</th><th>Change</th><th>Reason</th></tr>
+{% for a in adjacency %}<tr><td class="num">{{ a.t | num(3) }}</td><td>{{ a.c.router }}</td><td>{{ a.c.neighbor }}</td><td>{{ a.c.iface }}</td><td>{{ a.c.old }} → {{ a.c.new }}</td><td class="muted">{{ a.c.reason }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Only changes into or out of Full, and neighbors deleted. FRR logs in UTC, converted to the run's clock.</p>
+{% else %}<p class="muted">No adjacency changed during the run.</p>{% endif %}
+{% if spf %}
+<h2>SPF runs</h2>
+<table><tr><th>Router</th><th class="num">Runs</th><th>At t (s)</th></tr>
+{% for s in spf %}<tr><td>{{ s.router }}</td><td class="num">{{ s.count }}</td><td>{% for t in s.times[:20] %}{{ t | num(3) }}{{ ", " if not loop.last }}{% endfor %}{% if s.count > 20 %} …{% endif %}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h2>Traffic</h2>
+<div class="scroll"><table>
+<tr><th>Flow</th><th>Type</th><th>From → to</th><th>Metric</th><th class="num">Baseline</th><th class="num">Profile</th><th class="num">Cooldown</th><th class="num">Samples</th><th>Notes</th></tr>
+{% for f in flows %}
+<tr><td>{{ f.id }}</td><td>{{ f.type }}</td><td>{{ f.src }} → {{ f.dst }}</td><td>mean {{ f.metric }}</td>
+<td class="num">{{ f.means.baseline | num(2) }}</td><td class="num">{{ f.means.profile | num(2) }}</td><td class="num">{{ f.means.cooldown | num(2) }}</td><td class="num">{{ f.samples }}</td>
+<td>{% if f.type == 'ping' %}{{ f.replies }} replies, {{ f.lost }} lost{% else %}{% if f.rate_mbps is defined %}offered {{ f.rate_mbps | num(1) }} Mbit/s; {% endif %}{% if f.retransmits is defined %}{{ f.retransmits }} retransmissions; {% endif %}{{ f.attempts }} test(s){% for e in f.errors %}<br><span class="muted">{{ e }}</span>{% endfor %}{% endif %}</td></tr>
+{% endfor %}
+</table></div>
+
+<h2>Ping outages{% if probe %} ({{ probe }}){% endif %}</h2>
+{% if outages %}
+<table><tr><th class="num">Starts, t (s)</th><th class="num">Duration (s)</th><th class="num">Probes lost</th></tr>
+{% for o in outages %}<tr><td class="num">{{ o.t | num(3) }}</td><td class="num">{{ o.duration | num(3) }}</td><td class="num">{{ o.lost }}</td></tr>{% endfor %}
+</table>
+<p class="muted">Duration = the first reply after the gap minus the last reply before it.</p>
+{% else %}<p class="muted">No probe was lost.</p>{% endif %}
+
+<h2>Link media</h2>
+<table><tr><th>Link</th><th>Medium</th><th class="num">Rate (Mbit/s)</th><th class="num">Delay (ms)</th><th class="num">Jitter (ms)</th><th class="num">Buffer (ms)</th></tr>
+{% for canon, m in meta.media.items() %}
+<tr><td>{{ m.alias }} <span class="muted"><code>{{ canon }}</code></span></td><td>{{ m.medium }}{% if m.overridden %} (override){% endif %}</td>
+<td class="num">{{ m.baseline.rate_mbit | default('–') }}</td><td class="num">{{ m.baseline.delay_ms | default('–') }}</td><td class="num">{{ m.baseline.jitter_ms | default('–') }}</td><td class="num">{{ m.baseline.buffer_ms | default('–') }}</td></tr>
+{% endfor %}
+</table>
+
+{% if collector %}
+<h2>State collection</h2>
+<table><tr><th>Kind</th><th class="num">Samples</th><th class="num">Polls skipped (previous one still running)</th></tr>
+{% for c in collector %}<tr><td>{{ c.kind }}</td><td class="num">{{ c.samples }}</td><td class="num">{{ c.skipped }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<details><summary>Run files</summary>
+<p class="muted"><code>meta.json</code>, <code>profile.yaml</code>, <code>events.jsonl</code>, <code>metrics.jsonl</code>, <code>state.jsonl</code>, <code>raw/</code>, <code>lab/</code> next to this report's folder.</p>
+</details>
+</main>
+</body>
+</html>

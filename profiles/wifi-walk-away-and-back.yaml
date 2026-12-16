@@ -1,0 +1,57 @@
+# A vehicle drives away from its Wi-Fi access point and comes back (the dynamic scenario).
+#
+# Setup:      r1 is the router of a vehicle in an industrial yard. Its uplinks: Wi-Fi to the
+#             yard's access point at r2 (r1-r2, primary, OSPF cost 10) and an LTE modem
+#             (r1-r3, cost 20 + microwave r3-r4 20 = 40). The vehicle drives 5 -> 135 m
+#             from the AP at about 2.6 m/s, waits, and drives back.
+# Physically: path loss grows with distance (ITU-R P.1238 industrial NLOS, valid to 110 m;
+#             client transmitter 15 dBm). The received power falls through the 802.11n MCS
+#             thresholds: rate 150 -> 72 (20 m) -> 17 (60 m) -> 4 Mbit/s (100 m); retries
+#             raise delay and loss; past ~121 m beacons are lost and the station
+#             disconnects (link down after the beacon-loss detection, ~3.2 s). On the way
+#             back it re-associates at ~121 m (0.4 s) at the lowest rate.
+# OSPF/BFD:   OSPF only sees carrier and hellos: it keeps routing over the Wi-Fi link while its
+#             rate falls far below LTE's 20 Mbit/s (cost 20 < 40). With tuned timers the hellos
+#             themselves die first: at ~100 m (8-10 % loss) two or three in a row are lost and
+#             the adjacency drops a few seconds before the station disconnects (fast timers
+#             false-trigger on lossy radio; real Wi-Fi sends multicast hellos without retries,
+#             so even more so). On the way back OSPF returns to the Wi-Fi as soon as the
+#             adjacency forms (~114 m), at 2-3 Mbit/s, although LTE carries more.
+# Observed:   (2026-12-10, tuned) adjacency lost at ~104 m; back on Wi-Fi at ~114 m; ~25 s with
+#             UDP loss up to 70 % and TCP at 0 after the return; blind spot UDP 28 s, TCP 70 s.
+# UDP (10M):  loss rises once the Wi-Fi rate falls below 10 Mbit/s (~75 m); an outage at the
+#             disconnect; loss again on the way back until ~75 m.
+# TCP:        goodput follows the Wi-Fi rate down; a stall at the disconnect; on LTE ~10 Mbit/s;
+#             back on the slow Wi-Fi it drops again.
+# Metrics:    blind spot (UDP/TCP) of the Wi-Fi event: the time OSPF kept the traffic on a
+#             link worse than the backup; the link rate panel; the outage at the disconnect.
+#             With bandwidth_notification the cost follows the rate and the vehicle should
+#             move to LTE at ~35 m instead (blind-spot experiment).
+name: wifi-walk-away-and-back
+description: >
+  A vehicle's Wi-Fi uplink (r1-r2) degrades as it drives 130 m away from the access point,
+  drops at ~121 m, and comes back on the return. OSPF keeps the traffic on the slow Wi-Fi
+  until the link is down, and returns to it as soon as it re-associates, although LTE (r1-r3)
+  would carry more.
+seed: 11
+ospf_profile: tuned
+baseline: 15s
+duration: 150s
+cooldown: 15s
+medium_overrides: {r1-r2: wifi, r1-r3: lte}
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 10M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - id: drive
+    at: 10s
+    action: link_quality
+    target: r1-r2
+    model:
+      name: wifi_distance
+      environment: industrial_nlos
+      tx_dbm: 15
+      waypoints: [[0, 5], [10, 5], [60, 135], [80, 135], [130, 5]]
+    update: 1s
+    duration: 135s

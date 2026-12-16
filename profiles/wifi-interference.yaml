@@ -1,0 +1,38 @@
+# A neighbouring network on the same Wi-Fi channel, active in bursts.
+#
+# Setup:      as wifi-walk-away-and-back: the vehicle r1 is near its access point (r1-r2 Wi-Fi,
+#             primary; LTE r1-r3 as backup). Another network on the same 5 GHz channel starts
+#             bulk transfers: 20 s on, 20 s off, three times.
+# Physically: frames sent while the other transmitter is active collide or are deferred:
+#             loss comes in bursts (Gilbert-Elliott: p 0.5 %, r 10 %: bursts of ~10 frames,
+#             ~4.8 % loss on average) and access delay varies (contention jitter 5 ms).
+# OSPF/BFD:   nothing to detect: the carrier stays up and most hellos get through, so OSPF
+#             keeps the traffic on the Wi-Fi link for the whole interference.
+# UDP (10M):  ~5 % loss in bursts and higher jitter while the interferer is on.
+# TCP:        burst losses cut the congestion window again and again: goodput falls far more
+#             than the 5 % loss rate suggests; retransmissions.
+# Metrics:    blind spot = most of each "on" period; UDP loss/jitter; TCP drop vs loss.
+# Limit:      netem changes the burst state per packet, not per unit of time, so a burst's
+#             duration depends on the traffic rate (docs/MODELS.md §3.3).
+name: wifi-interference
+description: >
+  A co-channel network interferes with the vehicle's Wi-Fi uplink in 20 s bursts: bursty
+  loss and jitter that OSPF cannot see, so traffic stays on the degraded link.
+seed: 12
+ospf_profile: tuned
+baseline: 15s
+duration: 130s
+cooldown: 15s
+medium_overrides: {r1-r2: wifi, r1-r3: lte}
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 10M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - id: neighbour
+    at: 10s
+    action: link_quality
+    target: r1-r2
+    model: {name: interference, p_pct: 0.5, r_pct: 10, contention_jitter_ms: 5, on_s: 20, off_s: 20}
+    update: 1s
+    duration: 100s

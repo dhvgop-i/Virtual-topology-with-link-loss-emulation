@@ -1,0 +1,35 @@
+# Three ways router r2 (on the primary path) can stop: OSPF hangs, the box hangs, a reboot.
+#
+# Setup:      tuned OSPF (hello 1 s, dead 3 s). 15 s: r2's ospfd hangs for 15 s (a software
+#             bug); 50 s: the whole router hangs for 10 s (CPU lockup); 85 s: r2 is rebooted
+#             for maintenance (interfaces down, FRR restarted, ~5 s).
+# Physically: ospfd hang: forwarding (kernel FIB) keeps working, OSPF is silent. Box hang:
+#             nothing is forwarded, but the links keep their carrier. Reboot: the links lose
+#             carrier at once.
+# OSPF/BFD:   ospfd hang: neighbours drop r2 after the dead interval and route around a router
+#             that still forwards (no outage, a needless detour), then come back. Box hang:
+#             black hole until the dead interval (3 s; BFD: 0.3 s). Reboot: loud, rerouted
+#             in milliseconds; back after the boot and the adjacencies.
+# UDP (50M):  no loss in the ospfd hang (maybe at the reroutes); ~3 s loss in the box hang;
+#             a short loss at the reboot.
+# TCP:        the box hang costs an RTO; the others little.
+# Metrics:    outage per event (none / dead interval / ms), detection (adjacency lost),
+#             path changes; the collectors show the gaps for r2.
+name: router-hang-vs-maintenance
+description: >
+  Router r2 on the primary path stops three ways: its OSPF daemon hangs (forwarding goes on),
+  the whole box hangs (a black hole until the dead interval), and a maintenance reboot
+  (carrier loss, fast reroute).
+seed: 19
+ospf_profile: tuned
+baseline: 15s
+duration: 120s
+cooldown: 15s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 50M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - {id: ospfd-hang, at: 15s, action: daemon_freeze, target: r2, params: {daemon: ospfd}, duration: 15s}
+  - {id: box-hang, at: 50s, action: node_freeze, target: r2, duration: 10s}
+  - {id: reboot, at: 85s, action: node_reboot, target: r2}

@@ -26,7 +26,9 @@ topology:
   links:
 {% for l in topo.links %}
     - endpoints: ["{{ l.a }}", "{{ l.b }}"]   # {{ l.alias }} ({{ l.role }}, cost {{ l.cost }})
+      mtu: {{ topo.mtu }}
 {% endfor %}
 {% for h in hosts %}
     - endpoints: ["{{ h.router }}:{{ h.router_iface }}", "{{ h.name }}:{{ h.iface }}"]   # {{ h.name }} LAN
+      mtu: {{ topo.mtu }}
 {% endfor %}

@@ -1,4 +1,4 @@
-"""Fault primitive API (docs/CONTRACTS.md, section 4)."""
+"""Fault primitive API."""
 from .actions import PLANNERS, FaultError
 from .injector import EventLog, FaultInjector, Handle, NullLog
 from .jsonl import JsonlLog

@@ -1,0 +1,1 @@
+{"event":"interval","data":{"streams":[{"socket":5,"start":1.00031,"end":1.500331,"seconds":0.500020980834961,"bytes":56754176,"bits_per_second":908028713.59884036,"omitted":false,"sender":false}],"sum":{"start":1.00031,"end":1.500331,"seconds":0.500020980834961,"bytes":56754176,"bits_per_second":908028713.59884036,"omitted":false,"sender":false}}}

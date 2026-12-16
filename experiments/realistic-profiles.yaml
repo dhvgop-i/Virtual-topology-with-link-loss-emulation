@@ -1,0 +1,15 @@
+name: realistic-profiles
+description: >
+  Every profile of the library under default, tuned and BFD timers.
+repeat: 3
+ospf: [default, tuned, bfd]
+profiles:
+  - ../profiles/wifi-walk-away-and-back.yaml
+  - ../profiles/wifi-interference.yaml
+  - ../profiles/wifi-roaming.yaml
+  - ../profiles/microwave-rain-fade.yaml
+  - ../profiles/fiber-dirty-connector.yaml
+  - ../profiles/copper-loose-connector.yaml
+  - ../profiles/fiber-cut-shared-duct.yaml
+  - ../profiles/failover-to-lte-congestion.yaml
+  - ../profiles/router-hang-vs-maintenance.yaml

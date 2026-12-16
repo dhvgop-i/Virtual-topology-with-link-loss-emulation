@@ -1,0 +1,51 @@
+# A fiber connector on the primary link gets dirty, then starts flapping near the threshold.
+#
+# Setup:      the connector of fiber r1-r2 (primary) collects contamination over 60 s;
+#             then, close to loss of sync, the receiver bounces up and down; a technician
+#             cleans the connector 100 s after the start.
+# Physically: insertion loss grows linearly in dB -> received power falls -> Q falls -> BER
+#             rises from 1e-12 to 3e-4 (just under loss of sync at 4e-4): frames failing the
+#             FCS are dropped: ~0 % until 20 s, 2 % at 30 s, 25 % at 40 s, 97 % at 60 s.
+#             Then 25 s of flapping (down 0.3-1.5 s, up 0.5-3 s).
+# OSPF/BFD:   OSPF keeps the link while its hellos get through: the data loss climbs for
+#             tens of seconds before anything happens. At high loss hellos are lost too and
+#             the adjacency drops and re-forms; the flapping is a loud failure (carrier),
+#             rerouted each time.
+#             Emulation limit: netem drops every packet size alike, but a real ~100-byte
+#             hello fails 15 x less often than a 1518-byte frame, so a real router keeps the
+#             adjacency longer than here (docs/MODELS.md §3.6): the real blind spot is longer.
+# Observed:   (2026-12-10, tuned) the adjacency died at ~58 s (frame loss ~75 %), 48 s after the
+#             first errors; it tried to re-form and failed until the cleaning. By the time the
+#             connector flaps OSPF has given up the link, so the flapping costs nothing more.
+# UDP (50M):  loss follows the frame loss; outages while flapping.
+# TCP:        collapses at a few % loss already (well before UDP looks bad).
+# Metrics:    blind spot of the degradation; TCP drop vs UDP loss; adjacency changes and
+#             outages during the flapping.
+name: fiber-dirty-connector
+description: >
+  The primary fiber r1-r2 degrades as its connector gets dirty (bit errors -> dropped frames,
+  up to 97 %), then flaps near loss of sync until the connector is cleaned. OSPF reacts only
+  when hellos stop getting through.
+seed: 15
+ospf_profile: tuned
+baseline: 15s
+duration: 130s
+cooldown: 15s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 50M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - id: dirt
+    at: 10s
+    action: link_quality
+    target: r1-r2
+    model: {name: fiber_degradation, ber_to: 3.0e-4, over_s: 60}
+    update: 1s
+    duration: 100s
+  - id: marginal
+    at: 75s
+    action: link_flap
+    target: r1-r2
+    params: {down_s: [0.3, 1.5], up_s: [0.5, 3]}
+    duration: 25s

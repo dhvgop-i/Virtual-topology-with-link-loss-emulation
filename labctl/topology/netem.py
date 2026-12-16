@@ -65,3 +65,48 @@ def is_shaped(**params) -> bool:
     """True if these parameters need a netem qdisc at all (False = leave the link unshaped)."""
     return any(params.get(k) for k in ("rate_mbit", "delay_ms", "jitter_ms", "loss_pct", "ge",
                                         "corrupt_pct", "reorder_pct", "duplicate_pct"))
+
+
+# --- per link end: a control band and a data band ---------------------------------------------
+# Every router link end has
+#   root 1: prio (2 bands; the priomap sends everything to band 2 = class 1:2)
+#     1:1 -> 10: netem   control: OSPF, BFD, ARP. The link's delay, jitter and loss, no rate and
+#                        no shared queue: real routers send their own control traffic ahead of
+#                        the data (IP precedence 6), so overload delays it but doesn't drop it.
+#     1:2 -> 20: netem   data: the full link parameters (rate, queue, impairments).
+# With control priority off there are no filters: everything shares the data band's FIFO (the
+# behaviour of a router without control-plane protection).
+CONTROL, DATA = ("1:1", "10:"), ("1:2", "20:")
+PRIOMAP = " ".join(["1"] * 16)
+CONTROL_FILTERS = (
+    "protocol ip prio 1 u32 match ip protocol 89 0xff flowid 1:1",                       # OSPF
+    "protocol ip prio 2 u32 match ip protocol 17 0xff match ip dport 3784 0xffff flowid 1:1",  # BFD
+    "protocol ip prio 3 u32 match ip protocol 17 0xff match ip dport 3785 0xffff flowid 1:1",  # BFD echo
+    "protocol arp prio 4 matchall classid 1:1",                                          # ARP
+)
+
+
+def control_args(**params) -> list[str]:
+    """The control band's netem: the same delay, jitter and loss as the link, no rate or queue."""
+    return netem_args(**{**params, "rate_mbit": None, "buffer_ms": None})
+
+
+def set_bands(iface: str, params: dict, verb: str = "change") -> str:
+    """Shell command that sets both bands of one link end to `params` (link_quality fields)."""
+    data = " ".join(netem_args(**params))
+    ctrl = " ".join(control_args(**params))
+    return (f"tc qdisc {verb} dev {iface} parent {DATA[0]} handle {DATA[1]} netem {data} && "
+            f"tc qdisc {verb} dev {iface} parent {CONTROL[0]} handle {CONTROL[1]} netem {ctrl}")
+
+
+def build_bands(iface: str, params: dict, control_priority: bool) -> str:
+    """Shell command that (re)builds a link end's qdisc tree with `params` as the baseline."""
+    data = " ".join(netem_args(**params))
+    ctrl = " ".join(control_args(**params))
+    cmds = [f"tc qdisc del dev {iface} root 2>/dev/null; true",
+            f"tc qdisc add dev {iface} root handle 1: prio bands 2 priomap {PRIOMAP}",
+            f"tc qdisc add dev {iface} parent {CONTROL[0]} handle {CONTROL[1]} netem {ctrl}",
+            f"tc qdisc add dev {iface} parent {DATA[0]} handle {DATA[1]} netem {data}"]
+    if control_priority:
+        cmds += [f"tc filter add dev {iface} parent 1: {f}" for f in CONTROL_FILTERS]
+    return cmds[0] + " && " + " && ".join(cmds[1:])

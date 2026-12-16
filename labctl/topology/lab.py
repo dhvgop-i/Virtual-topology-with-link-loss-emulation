@@ -15,8 +15,8 @@ from pathlib import Path
 import jinja2
 import yaml
 
-from .model import Endpoint, Host, Link, Medium, Topology
-from .netem import is_shaped, netem_args
+from .model import Endpoint, Host, Link, Medium, Topology, router_id
+from .netem import CONTROL, CONTROL_FILTERS, DATA, build_bands, is_shaped, netem_args
 
 
 # FRR debug categories enabled on every router: 'debug ospf event' logs each
@@ -86,6 +86,7 @@ class Lab:
         self.ospf_profile: str | None = None
         self.build_dir: Path | None = None
         self.medium_overrides: dict[str, str] = {}      # canonical link -> medium name
+        self.control_priority: bool = topo.control_priority
 
     # --- construction ----------------------------------------------------------
     @classmethod
@@ -103,6 +104,7 @@ class Lab:
                 lab.ospf_profile = data["ospf_profile"]
                 lab.build_dir = lab.lab_dir / "build" / lab.ospf_profile
                 lab.medium_overrides = lab._check_overrides(data.get("medium_overrides", {}))
+                lab.control_priority = bool(data.get("control_priority", topo.control_priority))
             except (KeyError, ValueError, LabError):
                 pass                      # stale or foreign state file: ignore it
         return lab
@@ -210,8 +212,7 @@ class Lab:
                         name=h.router_iface, address=str(h.router_address), passive=True,
                         description=f"LAN of {hname}"))
             ifaces.sort(key=lambda i: (len(i.name), i.name))
-            n = int(r[1:])
-            views.append(RouterView(name=r, loopback=f"10.255.0.{n}", interfaces=ifaces))
+            views.append(RouterView(name=r, loopback=router_id(r), interfaces=ifaces))
         return views
 
     def _host_views(self) -> list[HostView]:
@@ -219,13 +220,15 @@ class Lab:
                          address=str(h.address), gateway=str(h.gateway))
                 for n, h in self.topo.hosts.items()]
 
-    def render(self, ospf_profile: str = "default", medium_overrides: dict[str, str] | None = None) -> Path:
+    def render(self, ospf_profile: str = "default", medium_overrides: dict[str, str] | None = None,
+               control_priority: bool | None = None) -> Path:
         """Write lab/build/<profile>/ (clab topology, frr.conf per router, daemons, log dirs,
         media.json). medium_overrides ({"r1-r3": "wifi"}) apply to this lab until the next render."""
         if ospf_profile not in self.topo.ospf_profiles:
             raise LabError(f"unknown OSPF profile {ospf_profile!r} "
                            f"(known: {', '.join(self.topo.ospf_profiles)})")
         self.medium_overrides = self._check_overrides(medium_overrides)
+        self.control_priority = self.topo.control_priority if control_priority is None else control_priority
         out = self.lab_dir / "build" / ospf_profile
         out.mkdir(parents=True, exist_ok=True)
         env = jinja2.Environment(
@@ -301,7 +304,8 @@ class Lab:
         if res.returncode != 0:
             raise LabError(f"containerlab deploy failed:\n{res.stdout}{res.stderr}")
         self._state_file.write_text(json.dumps(
-            {"ospf_profile": self.ospf_profile, "medium_overrides": self.medium_overrides}) + "\n")
+            {"ospf_profile": self.ospf_profile, "medium_overrides": self.medium_overrides,
+             "control_priority": self.control_priority}) + "\n")
         self.apply_baselines()
         for r in self.topo.routers:
             self.enable_debug_logging(r)
@@ -317,62 +321,78 @@ class Lab:
             raise LabError(f"{router}: enabling debug logging failed: {(res.stdout + res.stderr).strip()}")
 
     def apply_baselines(self) -> None:
-        """(Re)apply every link's baseline netem on both ends. Unshaped media get no qdisc."""
+        """(Re)build every router link end's qdisc tree with the link's baseline: a prio root
+        with a control band and a data band (netem.build_bands)."""
         for link in self.topo.links:
-            args = self.baseline_args(link.canonical)
+            base = self.baseline(link.canonical)
             for ep in (link.a, link.b):
-                if args:
-                    cmd = ["tc", "qdisc", "replace", "dev", ep.iface, "root", "netem", *args]
-                else:
-                    cmd = ["tc", "qdisc", "del", "dev", ep.iface, "root"]
-                res = self.exec(ep.node, *cmd)
-                if res.returncode != 0 and args:
-                    raise LabError(f"{ep}: {' '.join(cmd)} failed: {res.stderr.strip()}")
+                script = build_bands(ep.iface, base, self.control_priority)
+                res = self.exec(ep.node, "sh", "-c", script)
+                if res.returncode != 0:
+                    raise LabError(f"{ep}: building the qdisc tree failed: {res.stderr.strip()}")
+
+    def link_qdiscs(self, node: str, iface: str) -> dict[str, dict]:
+        """An interface's qdiscs by handle ("1:", "10:", "20:") as parsed `tc -j qdisc show`."""
+        res = self.exec(node, "tc", "-j", "qdisc", "show", "dev", iface)
+        try:
+            return {q.get("handle"): q for q in json.loads(res.stdout or "[]")}
+        except json.JSONDecodeError:
+            return {}
 
     def link_qdisc(self, node: str, iface: str) -> dict | None:
-        """The root qdisc of an interface as parsed `tc -j qdisc show` (None if not netem)."""
-        res = self.exec(node, "tc", "-j", "qdisc", "show", "dev", iface, "root")
-        try:
-            qdiscs = json.loads(res.stdout or "[]")
-        except json.JSONDecodeError:
-            return None
-        return next((q for q in qdiscs if q.get("kind") == "netem"), None)
+        """The data band's netem of a link end (None if missing)."""
+        q = self.link_qdiscs(node, iface).get(DATA[1])
+        return q if q is not None and q.get("kind") == "netem" else None
 
     def check_baselines(self) -> list[str]:
-        """Compare every router link end's netem with its baseline (rate, delay, limit).
-        Returns a list of problems; empty = all in force."""
+        """Compare every router link end's qdisc tree with its baseline: the prio root, the
+        data netem (rate, delay, jitter, limit, no impairment), the control netem (delay,
+        jitter, no impairment) and the control filters. Returns the problems; empty = in force."""
         problems = []
         for link in self.topo.links:
             want = self.baseline(link.canonical)
-            args = self.baseline_args(link.canonical)
+            args = netem_args(**want)
             for ep in (link.a, link.b):
-                q = self.link_qdisc(ep.node, ep.iface)
-                if not args:
-                    if q is not None:
-                        problems.append(f"{ep}: expected no netem, found one")
+                qs = self.link_qdiscs(ep.node, ep.iface)
+                if (qs.get("1:") or {}).get("kind") != "prio":
+                    problems.append(f"{ep}: no prio root qdisc")
                     continue
-                if q is None:
-                    problems.append(f"{ep}: no netem qdisc")
-                    continue
-                opts = q.get("options", {})
-                rate_bps = (opts.get("rate") or {}).get("rate", 0) * 8
-                delay_s = (opts.get("delay") or {}).get("delay", 0)
-                jitter_s = (opts.get("delay") or {}).get("jitter", 0)
-                if abs(jitter_s * 1000 - want.get("jitter_ms", 0)) > 0.01:
-                    problems.append(f"{ep}: jitter {jitter_s * 1000:g} ms, expected {want.get('jitter_ms', 0):g}")
-                extra = [k for k in ("loss-gemodel", "loss-state") if k in opts]
-                extra += [k for k, field in (("loss-random", "loss"), ("corrupt", "corrupt"),
-                                             ("reorder", "reorder"), ("duplicate", "duplicate"))
-                          if (opts.get(k) or {}).get(field, 0)]
-                if extra:
-                    problems.append(f"{ep}: unexpected {', '.join(extra)} (a fault is still active?)")
-                if "rate_mbit" in want and abs(rate_bps / 1e6 - want["rate_mbit"]) > 0.01 * want["rate_mbit"]:
-                    problems.append(f"{ep}: rate {rate_bps / 1e6:g} Mbit/s, expected {want['rate_mbit']:g}")
-                if abs(delay_s * 1000 - want["delay_ms"]) > 0.01:
-                    problems.append(f"{ep}: delay {delay_s * 1000:g} ms, expected {want['delay_ms']:g}")
-                if "limit" in args and opts.get("limit") != int(args[args.index("limit") + 1]):
-                    problems.append(f"{ep}: limit {opts.get('limit')}, expected {args[args.index('limit') + 1]}")
+                for band, handle in (("data", DATA[1]), ("control", CONTROL[1])):
+                    q = qs.get(handle)
+                    if q is None or q.get("kind") != "netem":
+                        problems.append(f"{ep}: no {band} netem")
+                        continue
+                    opts = q.get("options", {})
+                    delay_s = (opts.get("delay") or {}).get("delay", 0)
+                    jitter_s = (opts.get("delay") or {}).get("jitter", 0)
+                    if abs(delay_s * 1000 - want.get("delay_ms", 0)) > 0.01:
+                        problems.append(f"{ep} {band}: delay {delay_s * 1000:g} ms, expected {want.get('delay_ms', 0):g}")
+                    if abs(jitter_s * 1000 - want.get("jitter_ms", 0)) > 0.01:
+                        problems.append(f"{ep} {band}: jitter {jitter_s * 1000:g} ms, expected {want.get('jitter_ms', 0):g}")
+                    extra = [k for k in ("loss-gemodel", "loss-state") if k in opts]
+                    extra += [k for k, field in (("loss-random", "loss"), ("corrupt", "corrupt"),
+                                                 ("reorder", "reorder"), ("duplicate", "duplicate"))
+                              if (opts.get(k) or {}).get(field, 0)]
+                    if extra:
+                        problems.append(f"{ep} {band}: unexpected {', '.join(extra)} (a fault is still active?)")
+                    if band == "data":
+                        rate_bps = (opts.get("rate") or {}).get("rate", 0) * 8
+                        if "rate_mbit" in want and abs(rate_bps / 1e6 - want["rate_mbit"]) > 0.01 * want["rate_mbit"]:
+                            problems.append(f"{ep}: rate {rate_bps / 1e6:g} Mbit/s, expected {want['rate_mbit']:g}")
+                        if "limit" in args and opts.get("limit") != int(args[args.index("limit") + 1]):
+                            problems.append(f"{ep}: limit {opts.get('limit')}, expected {args[args.index('limit') + 1]}")
+                n = self._control_filters(ep.node, ep.iface)
+                if n != (len(CONTROL_FILTERS) if self.control_priority else 0):
+                    problems.append(f"{ep}: {n} control filters, expected "
+                                    f"{len(CONTROL_FILTERS) if self.control_priority else 0}")
         return problems
+
+    def _control_filters(self, node: str, iface: str) -> int:
+        res = self.exec(node, "tc", "-j", "filter", "show", "dev", iface, "parent", "1:")
+        try:
+            return len({(f.get("protocol"), f.get("pref")) for f in json.loads(res.stdout or "[]")})
+        except json.JSONDecodeError:
+            return -1
 
     def destroy(self) -> None:
         """Remove the lab; safe to call when nothing is deployed."""
@@ -384,6 +404,18 @@ class Lab:
         if res.returncode != 0 and "no containers found" not in (res.stdout + res.stderr).lower():
             raise LabError(f"containerlab destroy failed:\n{res.stdout}{res.stderr}")
         self._state_file.unlink(missing_ok=True)
+
+    def deployed_config(self) -> tuple[str, dict[str, str], bool] | None:
+        """(OSPF profile, canonical medium overrides, control priority) of the running lab,
+        from lab/build/deployed.json; None when nothing is deployed."""
+        if not self._state_file.exists() or not self.is_deployed():
+            return None
+        try:
+            data = json.loads(self._state_file.read_text())
+            return (data["ospf_profile"], dict(data.get("medium_overrides", {})),
+                    bool(data.get("control_priority", self.topo.control_priority)))
+        except (KeyError, ValueError):
+            return None
 
     def is_deployed(self) -> bool:
         res = _run(["docker", "ps", "-q", "--filter", f"label=containerlab={self.name}"])

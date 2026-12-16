@@ -1,4 +1,4 @@
-"""Validated model of lab/topology.yaml (see docs/CONTRACTS.md, section 2)."""
+"""Validated model of lab/topology.yaml."""
 from __future__ import annotations
 
 import re
@@ -35,8 +35,13 @@ def router_number(name: str) -> int:
     return int(m.group(1))
 
 
+def router_id(name: str) -> str:
+    """OSPF router id of a router = its loopback, 10.255.0.<number>."""
+    return f"10.255.0.{router_number(name)}"
+
+
 class Medium(BaseModel):
-    """Physical medium of a link: its baseline netem state (docs/CONTRACTS.md, section 2)."""
+    """Physical medium of a link: its baseline netem state."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -150,6 +155,12 @@ class OspfProfile(BaseModel):
 
 class Topology(BaseModel):
     name: str
+    # MTU of every lab link (Containerlab's default is 9500). Real WAN links carry 1500-byte
+    # frames, and the netem queue limits are sized for 1500-byte packets (netem.limit_packets).
+    mtu: int = Field(default=1500, ge=576, le=9500)
+    # OSPF, BFD and ARP get their own netem band on every link end, ahead of the data queue
+    # (real routers prioritise their control traffic). False = one shared FIFO (netem.build_bands).
+    control_priority: bool = True
     routers: list[str]
     media: dict[str, Medium]
     links: list[Link]

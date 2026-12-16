@@ -134,4 +134,19 @@ def test_render_frr_config(lab, profile, hello, dead, bfd):
     assert "log file /var/log/frr/frr.log debugging" in conf
     clab = (out / "netlab.clab.yml").read_text()
     assert all(f"r{n}:" in clab for n in range(1, 6))
+    assert clab.count("mtu: 1500") == 9                                   # 7 links + 2 host LANs
     assert (lab.frr_log("r1")).exists()
+
+
+def test_qdisc_tree_puts_control_traffic_in_its_own_band():
+    from labctl.topology.netem import CONTROL_FILTERS, build_bands
+    on = build_bands("eth1", {"rate_mbit": 20, "delay_ms": 30, "jitter_ms": 5, "buffer_ms": 300}, True)
+    steps = on.split(" && ")
+    assert "prio bands 2 priomap " + " ".join(["1"] * 16) in steps[1]
+    assert steps[2].startswith("tc qdisc add dev eth1 parent 1:1 handle 10: netem delay 30ms 5ms")
+    assert "rate 0bit" in steps[2] and "limit" not in steps[2]               # no shared queue
+    assert "rate 20mbit" in steps[3] and "limit" in steps[3]
+    assert sum("filter add" in s for s in steps) == len(CONTROL_FILTERS)
+    assert "protocol 89" in on and "dport 3784" in on and "protocol arp" in on
+    off = build_bands("eth1", {"rate_mbit": 20}, False)
+    assert "filter" not in off                                              # one shared FIFO

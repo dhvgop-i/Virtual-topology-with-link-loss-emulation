@@ -1,4 +1,4 @@
-"""Model base class, spec validation and shared helpers (docs/CONTRACTS.md, section 5)."""
+"""Model base class, spec validation and shared helpers."""
 from __future__ import annotations
 
 import bisect

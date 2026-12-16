@@ -18,6 +18,15 @@
 # (see docs/MODELS.md for sources and the CPU calibration).
 name: netlab
 
+# MTU of every link, host LANs included. Containerlab's default is 9500 (jumbo frames);
+# real fiber, radio and LTE links carry 1500-byte frames, and the netem queue limits
+# below are sized for 1500-byte packets.
+mtu: 1500
+# Control-plane priority: OSPF, BFD and ARP bypass the data queue of every link (same delay,
+# jitter and loss), as on real routers. A profile can switch it off (control_priority: false)
+# to show what overload does to a router without control-plane protection.
+control_priority: true
+
 media:
   fiber:     {rate_mbit: 1000, delay_ms: 0.2, buffer_ms: 50,  description: metro fiber between routers}
   copper:    {rate_mbit: 100,  delay_ms: 0.1, buffer_ms: 50,  description: 100BASE-TX patch link}

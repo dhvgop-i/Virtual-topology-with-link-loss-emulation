@@ -1,0 +1,11 @@
+name: control-priority
+description: >
+  What overload does to the routing with and without control-plane priority: the branch on a
+  loaded LTE cell receives a 30 Mbit/s transfer. Without the control band the OSPF hellos
+  share the full FIFO with the data.
+repeat: 3
+ospf: [tuned]
+profiles: [../profiles/failover-to-lte-congestion.yaml]
+variants:
+  - {name: prio-on, set: {control_priority: true}}
+  - {name: prio-off, set: {control_priority: false}}

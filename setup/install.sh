@@ -38,8 +38,8 @@ install_pinned() {
         skip "$pkg $have already installed"
     elif [[ -n "$have" ]]; then
         die "$pkg is installed at $have but versions.env pins $want.
-         Not changing it automatically. Either update versions.env (and agree with
-         your teammate), or install the pin yourself:
+         Not changing it automatically. Either update versions.env (on every
+         machine you use), or install the pin yourself:
            sudo apt-mark unhold $pkg && sudo apt-get install --allow-downgrades $pkg=$want"
     else
         PKGS_TO_INSTALL+=("$pkg=$want")

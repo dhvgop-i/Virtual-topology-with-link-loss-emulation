@@ -15,7 +15,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from ..topology import Lab, Link, netem_args
+from ..topology import Lab, Link
+from ..topology.netem import set_bands
 from ..topology.lab import DEBUG_COMMANDS
 
 
@@ -82,7 +83,7 @@ class GilbertElliott(_Params):
 
 class LinkQualityParams(_Params):
     """Effective link parameters. Fields left as None take the link's baseline value
-    (docs/CONTRACTS.md, section 4: link_quality values are absolute, not added)."""
+    (values are absolute, not added to the baseline)."""
 
     rate_mbit: float | None = Field(None, gt=0)
     delay_ms: float | None = Field(None, ge=0)
@@ -195,19 +196,17 @@ def _ends(link: Link, direction: str) -> list:
     return {"both": [link.a, link.b], "a2b": [link.a], "b2a": [link.b]}[direction]
 
 
-_NO_QDISC = ("No such file or directory", "Cannot delete qdisc with handle of zero")
 
 
-def _netem(ep, args: list[str], verb: str = "replace") -> Cmd:
-    return Cmd(ep.node, ("tc", "qdisc", verb, "dev", ep.iface, "root", "netem", *args))
+def _netem(ep, params: dict) -> Cmd:
+    """Set both bands of one link end (control and data, netem.set_bands) to these link
+    parameters: one `docker exec`. The control band gets the same delay, jitter and loss."""
+    return Cmd(ep.node, ("sh", "-c", set_bands(ep.iface, params)))
 
 
 def _baseline_cmd(lab: Lab, link: Link, ep) -> Cmd:
-    """Return one end of a link to its medium's baseline (or to no qdisc if unshaped)."""
-    args = lab.baseline_args(link.canonical)
-    if args:
-        return _netem(ep, args)
-    return Cmd(ep.node, ("tc", "qdisc", "del", "dev", ep.iface, "root"), ignore_errors=_NO_QDISC)
+    """Return one end of a link to its medium's baseline."""
+    return _netem(ep, lab.baseline(link.canonical))
 
 
 def _effective(p: LinkQualityParams, baseline: dict) -> dict:
@@ -235,7 +234,7 @@ def plan_link_quality(lab: Lab, target: str, params: dict | None) -> Plan:
     given = p.model_dump(exclude_none=True)
     return Plan(target=link.canonical, params={**eff, "direction": p.direction}, given=given,
                 locks=[(link.canonical, "netem")],
-                apply=[_netem(ep, netem_args(**eff)) for ep in ends],
+                apply=[_netem(ep, eff) for ep in ends],
                 revert=[_baseline_cmd(lab, link, ep) for ep in ends])
 
 
@@ -253,7 +252,7 @@ def update_link_quality(lab: Lab, plan: Plan, params: dict) -> tuple[dict, dict,
     p = _validate(LinkQualityParams, merged)
     link = _link(lab, plan.target)
     eff = _effective(p, lab.baseline(link.canonical))
-    cmds = [_netem(ep, netem_args(**eff), "change") for ep in _ends(link, p.direction)]
+    cmds = [_netem(ep, eff) for ep in _ends(link, p.direction)]
     return p.model_dump(exclude_none=True), {**eff, "direction": p.direction}, cmds
 
 
@@ -265,7 +264,7 @@ def plan_link_silent(lab: Lab, target: str, params: dict | None) -> Plan:
     eff = {**lab.baseline(link.canonical), "loss_pct": 100}
     return Plan(target=link.canonical, params={**eff, "direction": p.direction}, given=p.model_dump(),
                 locks=[(link.canonical, "netem")],
-                apply=[_netem(ep, netem_args(**eff)) for ep in ends],
+                apply=[_netem(ep, eff) for ep in ends],
                 revert=[_baseline_cmd(lab, link, ep) for ep in ends])
 
 
@@ -315,7 +314,7 @@ def plan_daemon_freeze(lab: Lab, target: str, params: dict | None) -> Plan:
     names = p.names()
     # watchfrr is frozen first: its watchdog would otherwise SIGINT the stopped daemon
     # after 90 s; the signal stays pending, so the daemon dies on SIGCONT and comes back
-    # only after watchfrr's 60 s backoff (measured; docs/CONTRACTS.md section 4).
+    # only after watchfrr's 60 s backoff (measured on the lab).
     return Plan(target=r, params={"daemon": names}, given=p.model_dump(), locks=[(r, "node")],
                 apply=[_signal(r, "watchfrr", "STOP")] + [_signal(r, d, "STOP") for d in names],
                 revert=[_signal(r, "watchfrr", "CONT")] + [_signal(r, d, "CONT") for d in names])

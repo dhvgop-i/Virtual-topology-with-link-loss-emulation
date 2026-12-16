@@ -56,7 +56,7 @@ The script asks for your sudo password once. Then:
    ```
 
    It should end with `ALL CHECKS PASSED`. It takes about 1–2 minutes.
-3. Compare fingerprints with your teammate:
+3. To compare two machines (for example yours and the one used for the demo), diff their fingerprints:
 
    ```bash
    ./setup/verify.sh --fingerprint-only > fp-$(hostname).txt
@@ -258,7 +258,7 @@ On a fresh VM, `provision` passed every check. The fingerprint matched the host 
 ### Group membership not active
 Symptom: `permission denied` on `/var/run/docker.sock`, or `containerlab` complaining about permissions, even though `getent group clab_admins` lists you.
 
-Group changes only apply to sessions started afterwards. Terminals inside desktop apps (VS Code, the Claude app, …) inherit the groups of the desktop session, so restarting the app isn't enough: log out of the desktop session and back in, or reboot. To check the current shell:
+Group changes only apply to sessions started afterwards. Terminals inside desktop apps (VS Code, IDEs, …) inherit the groups of the desktop session, so restarting the app isn't enough: log out of the desktop session and back in, or reboot. To check the current shell:
 
 ```bash
 id -Gn | tr ' ' '\n' | grep -E '^(docker|clab_admins)$'
@@ -267,13 +267,13 @@ id -Gn | tr ' ' '\n' | grep -E '^(docker|clab_admins)$'
 As a temporary workaround in a single shell: `newgrp clab_admins`.
 
 ### "X is installed at A but versions.env pins B"
-`install.sh` found a different version of Docker or Containerlab and refused to change it. Either agree with your teammate to move the pin (see below), or switch to the pinned version using the command the script printed.
+`install.sh` found a different version of Docker or Containerlab and refused to change it. Either move the pin (see below), or switch to the pinned version using the command the script printed.
 
 ### Conflicting Debian package
 `install.sh` stops if Debian's `docker.io`, `containerd`, `runc` or `podman-docker` is installed. Remove it (`sudo apt-get remove <pkg>`) and re-run. Your images and containers in `/var/lib/docker` are kept.
 
 ### Containerlab SHA256 mismatch
-The downloaded `.deb` doesn't match `versions.env`. Don't install it. Compare with `checksums.txt` on the [GitHub release page](https://github.com/srl-labs/containerlab/releases). If the release really changed, update the pin together with your teammate.
+The downloaded `.deb` doesn't match `versions.env`. Don't install it. Compare with `checksums.txt` on the [GitHub release page](https://github.com/srl-labs/containerlab/releases). If the release really changed, update the pin (see below).
 
 ### `apt-get update` shows `Ign:` lines for netdevops.fury.site
 This is expected: the Containerlab repo has no `Release` file. It's harmless.
@@ -295,11 +295,18 @@ containerlab destroy -t setup/smoke-lab/smoke.clab.yml --cleanup
 
 ### Tests
 ```bash
-.venv/bin/python -m pytest              # offline: models, topology, fault planners and injector (~3 s)
-.venv/bin/python -m labctl.topology deploy --ospf tuned
-.venv/bin/python -m pytest -m lab       # integration tests against the deployed lab (~30 s)
+.venv/bin/python -m pytest              # offline: models, topology, faults, engine, traffic parsing, report (~10 s)
+.venv/bin/python -m labctl deploy --ospf tuned
+.venv/bin/python -m pytest -m lab       # integration tests against the deployed lab (~2.5 min)
 ```
-The offline tests work on a temp copy of `lab/`, so they never touch a running lab. The lab tests revert every fault they apply and check that the baselines are back.
+The offline tests work on a temp copy of `lab/`, so they never touch a running lab. The lab tests revert every fault they apply and check that the baselines are back; `tests/test_run.py` runs two short profiles end to end (one checks that every action starts within 50 ms of its planned time, with `when:` conditions, a model and bandwidth notification); each redeploys the lab (OSPF profile `tuned`) and leaves it running.
+
+### First run
+```bash
+.venv/bin/python -m labctl validate profiles/*.yaml
+.venv/bin/python -m labctl run profiles/skeleton-link-down.yaml     # ~75 s; then open runs/<dir>/report/index.html
+.venv/bin/python -m labctl run profiles/skeleton-link-down.yaml --repeat 3   # + runs/<stamp>-skeleton-link-down-summary/summary.html
+```
 
 ### Known behaviour: node restart loses links
 `docker stop` followed by `docker start` on a Containerlab node leaves it **without its data interfaces** (`eth1`, …), because the veth pairs are destroyed together with the container's network namespace. `verify.sh` reports this as INFO; it's not a failure. The project emulates node failures with `docker pause`/`unpause` (`node_freeze`), or with an in-place reboot (`node_reboot`: interfaces down, FRR stopped and restarted under a frozen `watchfrr`, interfaces up), not with stop/start.
@@ -308,7 +315,7 @@ The offline tests work on a temp copy of `lab/`, so they never touch a running l
 
 ## Changing a pinned version
 
-1. Agree on it with your teammate first, so both environments stay identical.
+1. Change it on every machine you use, so the environments stay identical.
 2. Edit `setup/versions.env`:
    - **Docker / containerd:** the exact apt version string. List them with `apt-cache madison docker-ce`.
    - **Containerlab:** the version, **plus** both `CONTAINERLAB_DEB_SHA256_*` values from the release's `checksums.txt`.
@@ -327,5 +334,5 @@ The offline tests work on a temp copy of `lab/`, so they never touch a running l
    ```
 
    Then run `./setup/install.sh`, which re-applies the hold.
-4. Run `./setup/verify.sh` and compare fingerprints with your teammate again.
+4. Run `./setup/verify.sh` and compare fingerprints between your machines again.
 5. Commit `versions.env` (and `requirements.*`) together with a note on why the version was changed.

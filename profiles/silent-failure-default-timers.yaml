@@ -1,0 +1,34 @@
+# A silent failure that only the OSPF dead interval can detect, then a router hang.
+#
+# Cause:      1) the fiber r2-r4 stops carrying frames but both transceivers keep their
+#             light (a faulty media converter, a misconfigured transport VLAN in between);
+#             2) router r3 hangs (CPU lockup): it neither forwards nor answers.
+# Physically: 1) carrier stays up on both ends, every frame is lost; 2) r3's links keep
+#             carrier, everything sent to r3 disappears.
+# OSPF/BFD:   default timers (hello 10 s, dead 40 s): r2 and r4 keep the adjacency until
+#             the dead interval runs out, 30-40 s of black hole on the primary path. After
+#             the repair the adjacency needs a hello (up to 10 s) to form again. r3 is not
+#             on the path when it hangs: no traffic effect, but its neighbors drop it after
+#             the dead interval and the collectors get nothing from it (a gap, not a burst).
+# UDP:        about 100 % loss for the black hole, nothing lost in the hang.
+# TCP:        no goodput during the black hole; retransmission timeouts back off (1, 2,
+#             4, 8, 16 s ...), so TCP resumes later than the route does.
+# Metrics:    probe outage of 30-40 s at the silent failure; TCP recovery vs path change;
+#             state gaps for r3 during the hang.
+name: silent-failure-default-timers
+description: >
+  The primary fiber r2-r4 goes silent (carrier up, every frame lost) for 50 s with the
+  default OSPF timers, so only the 40 s dead interval detects it. Later r3 hangs for 15 s
+  while it is off the path.
+seed: 2
+ospf_profile: default
+baseline: 10s
+duration: 100s
+cooldown: 20s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 50M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2, streams: 1}
+events:
+  - {id: silent-primary, at: 10s, action: link_silent, target: r2-r4, duration: 50s}
+  - {id: r3-hangs, at: 80s, action: node_freeze, target: r3, duration: 15s}

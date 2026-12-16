@@ -1,0 +1,35 @@
+# A vehicle roams between the access points of one Wi-Fi network.
+#
+# Setup:      as wifi-walk-away-and-back, but the yard has several APs of one network (r2 stands
+#             for the WLAN). The vehicle passes a cell edge every 5-10 s and re-associates.
+# Physically: each handover = scanning + authentication + re-association: nothing gets through
+#             for 30-400 ms (measured range, Mishra et al. 2003; probing > 90 % of it). The
+#             router's interface stays up (no carrier loss).
+# OSPF/BFD:   with hello 1 s / dead 3 s an outage under 400 ms loses at most one hello: no
+#             adjacency change, no reroute. (BFD at 3 x 100 ms would declare some handovers a
+#             failure and reroute to LTE, then back: worse than doing nothing; see the realistic-profiles experiment.)
+# UDP (10M):  short loss bursts at each handover, nothing in between.
+# TCP:        retransmissions after each outage; a 300-400 ms outage can hit the RTO.
+# Metrics:    outages per handover (count, length), UDP loss, TCP retransmissions; no path
+#             change (with tuned timers).
+name: wifi-roaming
+description: >
+  The vehicle re-associates with another access point every 5-10 s; each handover blacks
+  out the Wi-Fi link for 30-400 ms while the carrier stays up. OSPF should not react.
+seed: 13
+ospf_profile: tuned
+baseline: 15s
+duration: 100s
+cooldown: 15s
+medium_overrides: {r1-r2: wifi, r1-r3: lte}
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 10M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - id: roam
+    at: 10s
+    action: link_quality
+    target: r1-r2
+    model: {name: handover, every_s: [5, 10], outage_ms: [30, 400]}
+    duration: 80s

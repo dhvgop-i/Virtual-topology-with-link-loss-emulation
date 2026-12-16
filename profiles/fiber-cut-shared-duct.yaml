@@ -1,0 +1,31 @@
+# An excavator cuts a duct that carries both "diverse" fibers into r4's building.
+#
+# Setup:      the primary r2-r4 and the backup's last hop r3-r4 are both fiber here (medium
+#             override) and run through the same duct into r4's building: a shared-risk
+#             link group nobody documented. Both are cut at the same instant; splicing
+#             restores r2-r4 after 60 s and r3-r4 after 80 s.
+# Physically: both links lose light at once (carrier down on both ends).
+# OSPF/BFD:   both adjacencies of r4 (to r2 and r3) drop together; the only path left is LTE
+#             r1-r5-r4 (cost 100, 20 Mbit/s, 300 ms buffer). Repairs bring the paths back in
+#             turn: first the primary.
+# UDP (10M):  an outage at the cut, then on LTE: fits, but with LTE delay and jitter.
+# TCP:        from ~900 to under 10 Mbit/s; RTT grows with the LTE queue (bufferbloat).
+# Metrics:    adjacency lost (both links at the same ms), outage, TCP drop, RTT; failback at
+#             each splice.
+name: fiber-cut-shared-duct
+description: >
+  Both fibers into r4 (primary r2-r4 and backup r3-r4) run through one duct and are cut at
+  the same moment: the "redundant" design falls back to LTE.
+seed: 17
+ospf_profile: tuned
+baseline: 15s
+duration: 110s
+cooldown: 15s
+medium_overrides: {r3-r4: fiber}
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 10M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - {id: cut-primary, at: 10s, action: link_down, target: r2-r4, duration: 60s}
+  - {id: cut-backup, at: 10s, action: link_down, target: r3-r4, duration: 80s}

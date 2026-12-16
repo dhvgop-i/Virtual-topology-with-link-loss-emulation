@@ -1,0 +1,43 @@
+# A branch loses both fixed uplinks and lives on a busy LTE cell; then a backup job starts.
+#
+# Setup:      branch router r1: its microwave r1-r3 is switched off for antenna work (planned),
+#             and an excavator cuts its fiber r1-r2. Only LTE (r1-r5-r4) is left. The cell's
+#             load wanders (cell_load on r1-r5: 0.6-24 Mbit/s, 15-35 ms). 60 s into the
+#             failover a 30 Mbit/s UDP transfer (a backup, video) starts for 30 s.
+# Physically: the LTE share of the cell changes every second; offered load above it fills
+#             the 300 ms modem/eNodeB queue (bufferbloat), then tail drops.
+# OSPF/BFD:   the failover itself is loud and fast. Under overload the hellos travel in the
+#             link's control band (as on real routers, IP precedence 6), so the r1-r5 adjacency
+#             survives and only the data suffers. With control_priority: false (the
+#             control-priority experiment) the hellos wait in the same full FIFO as the data,
+#             are dropped with it, and the adjacency can die (dead 3 s): r1 loses its last route,
+#             a total outage caused by congestion, not by a failure (docs/MODELS.md §2).
+# UDP (5M + 30M):  5M mostly fits; with the bulk flow, loss ~50 % and RTT ~300+ ms.
+# TCP:        squeezed to what the cell leaves; stalls during the overload.
+# Metrics:    failover outage; RTT; UDP loss; adjacency changes r1-r5 during the overload
+#             (none with the control band; the finding without it); TCP drop.
+name: failover-to-lte-congestion
+description: >
+  Branch r1 loses its fiber while its microwave is off for maintenance and fails over to a
+  loaded LTE cell. A 30 Mbit/s transfer then overloads LTE: queueing delay and loss for the
+  data; without control-plane priority the OSPF hellos drown too and the last adjacency drops.
+seed: 18
+ospf_profile: tuned
+baseline: 15s
+duration: 130s
+cooldown: 15s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 5M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+  - {id: bulk, type: iperf3-udp, src: h1, dst: h2, rate: 30M, start: 85s, duration: 30s}
+events:
+  - {id: microwave-off, at: 5s, action: link_down, target: r1-r3, duration: 115s}
+  - {id: fiber-cut, at: 10s, action: link_down, target: r1-r2, duration: 110s}
+  - id: cell
+    after: fiber-cut
+    action: link_quality
+    target: r1-r5
+    model: {name: cell_load}
+    update: 1s
+    duration: 110s

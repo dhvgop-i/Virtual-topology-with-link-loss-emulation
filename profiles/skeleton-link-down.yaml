@@ -1,0 +1,27 @@
+# Walking skeleton: one loud failure on the primary path, with the probe, UDP and TCP.
+#
+# Cause:      the fiber between r2 and r4 is cut (or its transceiver dies).
+# Physically: r2:eth2 loses carrier; r4 sees its peer go down at the same moment.
+# OSPF/BFD:   a loud failure: both routers drop the adjacency at once (no dead interval
+#             to wait for), flood new LSAs and reroute h1 -> h2 over r1-r3-r4 (cost 40;
+#             the cross-link r2-r3 would give r1-r2-r3-r4 = 45). Expected outage: tens of ms.
+# UDP:        a short burst of loss at the cut and at the repair (failback).
+# TCP:        a few retransmissions; goodput drops to the microwave's 400 Mbit/s (minus
+#             overhead) while the fiber is down, then returns to about 960 Mbit/s.
+# Metrics:    path h1->h2 r1-r2-r4 -> r1-r3-r4 -> r1-r2-r4; probe outages at apply and
+#             revert; TCP goodput per interval.
+name: skeleton-link-down
+description: >
+  The primary fiber r2-r4 is cut for 10 s and repaired. A loud failure: OSPF reroutes
+  h1 -> h2 over the microwave backup within tens of milliseconds, and back after the repair.
+seed: 1
+ospf_profile: tuned
+baseline: 10s
+duration: 30s
+cooldown: 10s
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 50M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2, streams: 1}
+events:
+  - {id: cut-primary, at: 10s, action: link_down, target: r2-r4, duration: 10s}

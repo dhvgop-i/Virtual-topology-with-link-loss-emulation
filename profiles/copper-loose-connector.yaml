@@ -1,0 +1,36 @@
+# A loose RJ45 patch cable: the link drops for a moment, more and more often, then falls out.
+#
+# Setup:      the branch uplink r1-r2 is a 100BASE-TX copper patch (medium override). Its
+#             connector is loose: vibration makes contact fail, first rarely, then more often
+#             (each up period 0.7 x the previous: 10 s -> 0.8 s), then the plug falls out
+#             (20 s) until someone pushes it back in.
+# Physically: each contact loss drops the carrier (autonegotiation restarts on return).
+# OSPF/BFD:   every drop is a loud failure: immediate reroute to the microwave r1-r3-r4; every
+#             return re-forms the adjacency within a hello or two and pulls the traffic back:
+#             route churn (two SPF runs per flap). OSPF has no dampening for this.
+# UDP (50M):  a short outage at each drop and at each return (failback).
+# TCP:        throughput sawtooth: back on the primary, cut again; retransmissions.
+# Metrics:    number of outages and failback outages; SPF runs; adjacency changes; the
+#             longer outage when the plug falls out.
+# Note:       the backup (microwave, 400 Mbit/s) is faster than this 100 Mbit/s primary, so TCP
+#             gains while rerouted; the cost of the flapping shows in outages and churn.
+# Observed:   (2026-12-10, tuned) 4 drops in 32 s, each a ~30 ms outage and a ~35 ms failback
+#             outage; traffic back on the primary ~5 s after each return (OSPF MinLSInterval).
+name: copper-loose-connector
+description: >
+  A loose copper patch cable on the primary uplink r1-r2 drops the link briefly, more and more
+  often, then falls out for 20 s. Every drop and every return moves the traffic.
+seed: 16
+ospf_profile: tuned
+baseline: 15s
+duration: 90s
+cooldown: 15s
+medium_overrides: {r1-r2: copper}
+traffic:
+  - {id: probe, type: ping, src: h1, dst: h2, interval: 10ms}
+  - {id: udp1, type: iperf3-udp, src: h1, dst: h2, rate: 50M}
+  - {id: tcp1, type: iperf3-tcp, src: h1, dst: h2}
+events:
+  - {id: loose, at: 10s, action: link_flap, target: r1-r2,
+     params: {down_s: 0.5, up_s: 10, speedup: 0.7, count: 8}}
+  - {id: falls-out, at: 50s, action: link_down, target: r1-r2, duration: 20s}

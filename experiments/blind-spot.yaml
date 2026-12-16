@@ -1,0 +1,15 @@
+name: blind-spot
+description: >
+  The routing blind spot: how long OSPF keeps traffic on a link that is losing capacity or
+  frames, without and with bandwidth notification (the OSPF cost follows the link's rate).
+  Notification can only help when the rate falls (Wi-Fi distance, rain fade), not when frames
+  are lost (dirty fiber).
+repeat: 3
+ospf: [tuned]
+profiles:
+  - ../profiles/wifi-walk-away-and-back.yaml
+  - ../profiles/microwave-rain-fade.yaml
+  - ../profiles/fiber-dirty-connector.yaml
+variants:
+  - {name: bn-off, set: {bandwidth_notification: false}}
+  - {name: bn-on, set: {bandwidth_notification: true}}

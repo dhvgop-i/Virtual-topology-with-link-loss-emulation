@@ -1,0 +1,8 @@
+name: failure-detection
+description: >
+  How fast each failure type is detected and repaired with default OSPF timers (hello 10 s,
+  dead 40 s), tuned timers (1 s / 3 s) and BFD (3 x 100 ms): loud vs silent link failure,
+  router hang, OSPF daemon hang.
+repeat: 5
+ospf: [default, tuned, bfd]
+profiles: [../profiles/detect-failures.yaml]

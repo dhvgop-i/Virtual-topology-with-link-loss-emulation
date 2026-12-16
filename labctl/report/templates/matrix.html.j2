@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ exp.name }} experiment</title>
+<style>
+  :root { color-scheme: light; --text: #0b0b0b; --text-2: #52514e; --line: #e4e3df; --bad: #b42318; }
+  body { margin: 0; background: #fff; color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 36px 0 8px; border-top: 1px solid var(--line); padding-top: 16px; }
+  h3 { font-size: 15px; margin: 20px 0 4px; }
+  p.lead { color: var(--text-2); margin: 0 0 12px; max-width: 90ch; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .muted { color: var(--text-2); }
+  .bad { color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  img { width: 100%; height: auto; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<h1>Experiment: {{ exp.name }}</h1>
+{% if exp.description %}<p class="lead">{{ exp.description }}</p>{% endif %}
+<p class="muted">{{ n_runs }} of {{ planned }} planned runs, started {{ started }}, {{ hours | num(1) }} h; summary created {{ created }}. Each cell: mean ± sample sd over its repeats (n = runs in which the metric had a value). Definitions: a run's report, or docs/CONTRACTS.md §11.</p>
+{% if failed %}<p class="bad">{{ failed | length }} run(s) failed and are left out: {% for r in failed %}{{ r.key }} #{{ r.repeat }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+
+{% for s in sections %}
+<h2>{{ s.profile }}</h2>
+{% for e in s.events %}
+<h3>{{ e.id }} <span class="muted">{{ e.action }} <code>{{ e.target }}</code></span></h3>
+<div class="scroll"><table>
+<tr><th>Metric</th>{% for c in s.cells %}<th class="num">{{ c.label }} <span class="muted">({{ c.n }} runs)</span></th>{% endfor %}</tr>
+{% for r in e.rows %}
+<tr><td>{{ metric_names[r.metric][0] }}{% if metric_names[r.metric][1] %} <span class="muted">({{ metric_names[r.metric][1] }})</span>{% endif %}</td>
+{% for v in r.cells %}<td class="num">{% if v and v.n %}{{ v.mean | num(3) }}{% if v.sd is not none %} ± {{ v.sd | num(3) }}{% endif %}<span class="muted"> n={{ v.n }}</span>{% else %}–{% endif %}</td>{% endfor %}</tr>
+{% endfor %}
+</table></div>
+{% if e.image %}<img src="{{ e.image }}" alt="Box plots of {{ e.id }}'s key metrics per cell">{% endif %}
+{% endfor %}
+{% endfor %}
+<p class="muted">Data: <code>matrix.csv</code> (every metric), <code>matrix.json</code> (the plan and each run), <code>runs/</code> (every run's report).</p>
+</main>
+</body>
+</html>

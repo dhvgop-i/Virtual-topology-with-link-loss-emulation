@@ -19,9 +19,15 @@ def test_link_quality_is_absolute_and_baseline_relative(lab):
     plan = PLANNERS["link_quality"](lab, "r1-r3", {"loss_pct": 2, "delay_ms": 10})
     assert plan.params == {"delay_ms": 10, "jitter_ms": 0, "rate_mbit": 400, "buffer_ms": 50,
                            "loss_pct": 2, "direction": "both"}
-    assert argv(plan.apply)[0].startswith("tc qdisc replace dev eth2 root netem delay 10ms loss 2% rate 400mbit")
-    assert argv(plan.revert) == [f"tc qdisc replace dev {i} root netem " + " ".join(lab.baseline_args("r1-r3"))
-                                 for i in ("eth2", "eth1")]
+    # One `sh -c` per link end sets both bands: data (full parameters) and control (no rate).
+    data, ctrl = plan.apply[0].argv[2].split(" && ")
+    assert plan.apply[0].argv[:2] == ("sh", "-c")
+    assert data.startswith("tc qdisc change dev eth2 parent 1:2 handle 20: netem delay 10ms loss 2% rate 400mbit")
+    assert ctrl.startswith("tc qdisc change dev eth2 parent 1:1 handle 10: netem delay 10ms loss 2%")
+    assert "400mbit" not in ctrl and "limit" not in ctrl
+    base = " ".join(lab.baseline_args("r1-r3"))
+    assert [c.argv[2].split(" && ")[0] for c in plan.revert] == [
+        f"tc qdisc change dev {i} parent 1:2 handle 20: netem {base}" for i in ("eth2", "eth1")]
     one_way = PLANNERS["link_quality"](lab, "r1-r3", {"loss_pct": 2, "direction": "a2b"})
     assert [c.node for c in one_way.apply] == ["r1"]
 
@@ -47,7 +53,7 @@ def test_update_link_quality_merges_and_resets(lab):
     given, eff, cmds = UPDATERS["link_quality"](lab, plan, {"delay_ms": None, "rate_mbit": 100})
     assert given == {"loss_pct": 2, "rate_mbit": 100, "direction": "both"}
     assert eff["delay_ms"] == 0.2 and eff["rate_mbit"] == 100 and eff["loss_pct"] == 2
-    assert all(c.argv[2] == "change" for c in cmds)
+    assert all("tc qdisc change" in c.argv[2] and "rate 100mbit" in c.argv[2] for c in cmds)
     plan.given = given
     given, eff, _ = UPDATERS["link_quality"](lab, plan, {"ge": {"p_pct": 1, "r_pct": 20}})
     assert "loss_pct" not in given and eff["ge"]["p_pct"] == 1          # ge replaces loss_pct

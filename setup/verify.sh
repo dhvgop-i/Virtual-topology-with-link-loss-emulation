@@ -128,7 +128,7 @@ if ((FINGERPRINT_ONLY)); then
     exit $((FAILS > 0))
 fi
 
-step "1. Fingerprint (compare with your teammate: ./setup/verify.sh --fingerprint-only)"
+step "1. Fingerprint (compare machines: ./setup/verify.sh --fingerprint-only)"
 fp_file="$(mktemp)"
 fingerprint >"$fp_file"          # not in a pipe: fp_line must update FAILS in this shell
 column -t -s $'\t' "$fp_file" | sed 's/^/  /'

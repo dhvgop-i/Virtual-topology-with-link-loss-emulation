@@ -1,5 +1,5 @@
-"""Minimal JSONL event log for manual use and tests. The orchestrator (Person B)
-may pass its own writer instead; anything with .write(dict) works."""
+"""Minimal JSONL event log for manual use and tests. The orchestrator
+passes its own writer instead; anything with .write(dict) works."""
 from __future__ import annotations
 
 import json

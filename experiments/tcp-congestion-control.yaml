@@ -1,0 +1,13 @@
+name: tcp-congestion-control
+description: >
+  CUBIC (loss-based) vs BBR (model-based) on the wireless and LTE profiles: bursty loss,
+  short outages and deep buffers.
+repeat: 3
+ospf: [tuned]
+profiles:
+  - ../profiles/wifi-interference.yaml
+  - ../profiles/wifi-roaming.yaml
+  - ../profiles/failover-to-lte-congestion.yaml
+variants:
+  - {name: cubic, tcp_congestion: cubic}
+  - {name: bbr, tcp_congestion: bbr}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ profile }} summary</title>
+<style>
+  :root { color-scheme: light; --text: #0b0b0b; --text-2: #52514e; --line: #e4e3df; --bad: #b42318; }
+  body { margin: 0; background: #fff; color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 8px; }
+  h3 { font-size: 15px; margin: 24px 0 4px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .muted { color: var(--text-2); }
+  .bad { color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  img { width: 100%; height: auto; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<h1>{{ profile }}: {{ n_ok }} run{{ "s" if n_ok != 1 }}</h1>
+<p class="muted">OSPF profile {{ ospf_profile }}. Summary created {{ created }}. Mean ± sample standard deviation over the runs in which the metric had a value (n); single runs are never the result.</p>
+
+<h2>Runs</h2>
+<table><tr><th>Run</th><th>Status</th></tr>
+{% for r in runs %}<tr><td><a href="{{ r.rel }}">{{ r.name }}</a></td><td class="{{ '' if r.status == 'ok' else 'bad' }}">{{ r.status }}{% if r.status != 'ok' %} (left out){% endif %}</td></tr>{% endfor %}
+</table>
+
+{% if image %}
+<h2>Spread</h2>
+<img src="{{ image }}" alt="Box plots of the key per-event metrics, one box per event, with every run's value as a dot">
+<p class="muted">One box per event (quartiles, median line), every run as a dot.</p>
+{% endif %}
+
+<h2>Per-event metrics</h2>
+{% for eid, e in events.items() %}
+<h3>{{ eid }} <span class="muted">{{ e.action }} <code>{{ e.target }}</code>, in {{ e.runs }} run{{ "s" if e.runs != 1 }}</span></h3>
+<div class="scroll"><table>
+<tr><th>Metric</th><th class="num">n</th><th class="num">Mean</th><th class="num">± sd</th><th class="num">Min</th><th class="num">Max</th></tr>
+{% for k, s in e.metrics.items() if s.n %}
+<tr><td>{{ metric_names[k][0] }}{% if metric_names[k][1] %} <span class="muted">({{ metric_names[k][1] }})</span>{% endif %}</td>
+<td class="num">{{ s.n }}</td><td class="num">{{ s.mean | num(3) }}</td><td class="num">{{ s.sd | num(3) }}</td><td class="num">{{ s.min | num(3) }}</td><td class="num">{{ s.max | num(3) }}</td></tr>
+{% endfor %}
+</table></div>
+{% endfor %}
+<p class="muted">Definitions: see a run's report. Data: <code>summary.csv</code>, <code>summary.json</code>.</p>
+</main>
+</body>
+</html>
